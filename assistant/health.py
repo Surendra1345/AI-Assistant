@@ -127,3 +127,58 @@ class HealthCheck:
                 self.issues.append(f"⚠ Ollama: not reachable at {config.OLLAMA_URL}")
         except Exception:
             self.issues.append(f"⚠ Ollama: not reachable at {config.OLLAMA_URL}")
+
+    # ---------------------------------------------------------------- deep checks (--health-check only)
+    # check_all() above runs on every startup and deliberately stays cheap (no live model calls, no
+    # network round-trip beyond Ollama's). These make a real call to each configured model and spin
+    # up the phone server for a moment - too slow/costly to run on every launch, so they're only run
+    # when the user explicitly asks with `python -m assistant --health-check`.
+
+    def check_deep(self):
+        """Live-test whichever model backends are configured, and the phone/visualizer server."""
+        self._check_claude_live()
+        self._check_groq_live()
+        self._check_phone_server()
+
+    def _check_claude_live(self):
+        if not config.API_KEY:
+            print("✓ Anthropic: skipped (no ANTHROPIC_API_KEY set)")
+            return
+        try:
+            import anthropic
+            client = anthropic.Anthropic(api_key=config.API_KEY)
+            client.messages.create(model=config.MODEL, max_tokens=1, messages=[{"role": "user", "content": "hi"}])
+            print(f"✓ Anthropic: reachable ({config.MODEL})")
+        except Exception as e:
+            self.issues.append(f"⚠ Anthropic: {type(e).__name__}: {str(e)[:200]}")
+
+    def _check_groq_live(self):
+        if not config.GROQ_API_KEY:
+            print("✓ Groq: skipped (no GROQ_API_KEY set)")
+            return
+        try:
+            import httpx
+            r = httpx.post(f"{config.GROQ_URL}/chat/completions",
+                            json={"model": config.GROQ_MODEL, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]},
+                            headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"}, timeout=15)
+            if r.status_code < 400:
+                print(f"✓ Groq: reachable ({config.GROQ_MODEL})")
+            else:
+                self.issues.append(f"⚠ Groq: HTTP {r.status_code}: {r.text[:200]}")
+        except Exception as e:
+            self.issues.append(f"⚠ Groq: {type(e).__name__}: {str(e)[:200]}")
+
+    def _check_phone_server(self):
+        """Actually starts the same server class main.py uses (on an ephemeral port, briefly) rather
+        than just checking config - this is what "the phone server" being reachable really means."""
+        try:
+            from .webserver import WebVisualizer
+            vis = WebVisualizer(port=0, open_browser=False, request_queue=None)
+            vis.start()
+            if vis._ok:
+                print(f"✓ Phone server: starts OK (REMOTE_ACCESS is {'on' if config.REMOTE_ACCESS else 'off'})")
+            else:
+                self.issues.append("⚠ Phone server: failed to start (see the warning above)")
+            vis.stop()
+        except Exception as e:
+            self.issues.append(f"⚠ Phone server: {type(e).__name__}: {str(e)[:200]}")

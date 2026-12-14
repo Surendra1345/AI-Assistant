@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from assistant import macos
+from assistant import config, macos
 from assistant.health import HealthCheck
 
 
@@ -113,3 +113,88 @@ def test_mail_check_probes_when_mail_already_running(monkeypatch, hc):
     hc._check_mail_permission()
     assert len(calls) == 2
     assert hc.ok and not hc.issues
+
+
+# ------------------------------------------------------------ deep checks (--health-check)
+
+def test_claude_live_check_skips_without_a_key(monkeypatch, hc):
+    monkeypatch.setattr(config, "API_KEY", "")
+    hc._check_claude_live()
+    assert hc.ok and not hc.issues
+
+
+def test_claude_live_check_reports_a_real_failure(monkeypatch, hc):
+    monkeypatch.setattr(config, "API_KEY", "sk-test")
+    fake_anthropic = types.ModuleType("anthropic")
+
+    class FakeClient:
+        def __init__(self, **kw):
+            self.messages = types.SimpleNamespace(create=self._create)
+        def _create(self, **kw):
+            raise RuntimeError("401 unauthorized")
+    fake_anthropic.Anthropic = FakeClient
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+    hc._check_claude_live()
+    assert any("Anthropic" in i and "401" in i for i in hc.issues)
+
+
+def test_groq_live_check_skips_without_a_key(monkeypatch, hc):
+    monkeypatch.setattr(config, "GROQ_API_KEY", "")
+    hc._check_groq_live()
+    assert hc.ok and not hc.issues
+
+
+def test_groq_live_check_reports_http_errors(monkeypatch, hc):
+    import httpx
+    monkeypatch.setattr(config, "GROQ_API_KEY", "x")
+
+    class _R:
+        status_code = 500
+        text = "server error"
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: _R())
+    hc._check_groq_live()
+    assert any("Groq" in i and "500" in i for i in hc.issues)
+
+
+def test_phone_server_check_actually_starts_a_server(hc):
+    hc._check_phone_server()
+    assert hc.ok and not hc.issues
+
+
+def test_debug_flag_raises_console_log_level(monkeypatch):
+    import logging
+    from assistant import logging_config
+    for h in list(logging.getLogger().handlers):
+        logging.getLogger().removeHandler(h)
+    try:
+        logger = logging_config.setup(debug=True)
+        console_handlers = [h for h in logger.handlers if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler)]
+        assert any(h.level == logging.DEBUG for h in console_handlers)
+    finally:
+        for h in list(logging.getLogger().handlers):
+            logging.getLogger().removeHandler(h)
+
+
+def test_health_check_flag_runs_deep_checks_and_exits(monkeypatch):
+    """`python -m assistant --health-check` must run the full diagnostics (including the deep,
+    live checks) and exit without starting the voice/text loop."""
+    from assistant import main
+    calls = []
+    monkeypatch.setattr(main, "HealthCheck", lambda: NSHealthCheck(calls))
+    monkeypatch.setattr("sys.argv", ["assistant", "--health-check"])
+    with pytest.raises(SystemExit) as e:
+        main.main()
+    assert calls == ["check_all", "check_deep", "report"]
+    assert e.value.code == 0
+
+
+class NSHealthCheck:
+    def __init__(self, calls):
+        self.calls, self.ok, self.issues = calls, True, []
+    def check_all(self, voice_mode=True):
+        self.calls.append("check_all")
+        return True
+    def check_deep(self):
+        self.calls.append("check_deep")
+    def report(self):
+        self.calls.append("report")

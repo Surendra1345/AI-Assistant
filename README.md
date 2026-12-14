@@ -14,7 +14,9 @@ A private, voice-driven personal assistant for your Mac, in the spirit of Tony S
 4. Test by typing first: `source .venv/bin/activate && python -m assistant --text`
 5. Then voice: `python -m assistant`. Allow Microphone access when macOS asks, and Mail/Automation access the first time it checks email.
 
-On startup it runs a health check (microphone, API key, Mail permission, Whisper model, Ollama) and tells you exactly what to fix if something's missing, instead of failing silently later.
+On startup it runs a quick health check (microphone, API key, Mail permission, Whisper model, Ollama) and tells you exactly what to fix if something's missing, instead of failing silently later. `--text` mode skips the microphone/Whisper checks, since it never uses either.
+
+For a deeper check that actually calls each configured model and starts the phone server for a moment (useful after changing `.env`, or if something's not working and you're not sure what), run `python -m assistant --health-check` - it runs the normal checks plus those, prints everything it found, and exits without starting the assistant. Add `--debug` to any run (including `--health-check`) to also print INFO/DEBUG log lines to the console instead of only warnings and errors; everything is written to the log file either way.
 
 ### Using Gmail
 

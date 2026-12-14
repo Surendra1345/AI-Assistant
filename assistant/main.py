@@ -123,12 +123,22 @@ def greet(voice=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true", help="type instead of speaking")
+    ap.add_argument("--debug", action="store_true", help="verbose logging to the console (everything still goes to the log file either way)")
+    ap.add_argument("--health-check", action="store_true",
+                     help="run full diagnostics (mic, models, mail, phone server) and exit, instead of starting the assistant")
     args = ap.parse_args()
 
     # Health checks need to know which mode we're in before they run, so --text never requires a
     # working mic/Whisper model just to start (it was unconditionally checking both beforehand).
-    logger = logging_config.setup()
+    logger = logging_config.setup(debug=args.debug)
     hc = HealthCheck()
+    if args.health_check:
+        hc.check_all(voice_mode=True)
+        hc.ok = True   # report() would sys.exit(1) on a real failure; --health-check should finish and show everything
+        print("\n(Running deeper checks: live model calls, phone server. This can take a few seconds.)")
+        hc.check_deep()
+        hc.report()
+        sys.exit(0 if not hc.issues else 1)
     if not hc.check_all(voice_mode=not args.text):
         hc.report()
         return
