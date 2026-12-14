@@ -194,3 +194,67 @@ def test_cancel_stops_agent():
     ev = threading.Event()
     ev.set()
     assert Agent(FakeClient([]), 1, ev).run("x") == "Cancelled."
+
+
+# ------------------------------------------------------------ retry/backoff on external HTTP calls
+class _FakeResp:
+    def __init__(self, status_code, text="", json_body=None):
+        self.status_code, self.text = status_code, text
+        self._json = json_body if json_body is not None else {}
+        self.request = NS()
+
+    def json(self):
+        return self._json
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            raise httpx.HTTPStatusError(str(self.status_code), request=self.request, response=self)
+
+
+def test_retry_succeeds_after_a_transient_server_error(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(time.time())
+        return _FakeResp(503) if len(calls) < 3 else _FakeResp(200, json_body={"ok": True})
+    monkeypatch.setattr(httpx, "get", fake_get)
+    r = tools.http_get_with_retry("http://example.com", base_delay=0.01)
+    assert r.json() == {"ok": True} and len(calls) == 3
+
+
+def test_retry_gives_up_and_raises_the_last_error(monkeypatch):
+    import httpx
+
+    def fake_get(url, **kw):
+        return _FakeResp(503)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.HTTPStatusError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+
+
+def test_non_transient_error_is_not_retried(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(1)
+        return _FakeResp(404)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.HTTPStatusError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+    assert len(calls) == 1   # a 404 means "wrong URL", not "try again" - retrying would waste time for the same answer
+
+
+def test_connection_errors_are_retried_then_raised(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(1)
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.ConnectError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+    assert len(calls) == 3
