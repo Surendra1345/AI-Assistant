@@ -669,8 +669,17 @@ class Voice:
             time.sleep(0.8 if self.using_speakers() else 0.4)   # let the room's echo die down before listening again
         self.last_active = time.time()
 
+    # Checked in this order on purpose: a refusal word anywhere in the reply wins, even if the
+    # same reply also contains a word from _CONFIRM_YES ("no, don't do it" contains "do it";
+    # "not sure" contains "sure"). Only a reply with NO refusal word and at least one clear
+    # affirmative word counts as yes. Anything else - silence, "maybe", "what?" - is unclear and
+    # is treated as no (after a retry), never as an approval.
+    _CONFIRM_NO = re.compile(r"\b(no|nope|nah|negative|don'?t|do\s*not|dont|cancel|deny|denied|stop|wait|not)\b")
+    _CONFIRM_YES = re.compile(r"\b(yes|yeah|yep|yup|affirmative|approve|approved|go\s*ahead|do\s*it|confirmed|correct|sure|okay|ok)\b")
+
     def confirm(self, description: str) -> bool:
-        """Spoken yes/no approval."""
+        """Spoken yes/no approval. Strict: refusal words are checked first and win; only a
+        clear, unambiguous affirmative counts as yes; anything else is treated as no."""
         first = description.split("\n", 1)[0]
         spoken = first if len(first) <= 140 and "\n" not in description else first[:100].rsplit(" ", 1)[0] + ", the details are on screen"
         if "\n" in description or len(description) > 140:
@@ -679,9 +688,10 @@ class Voice:
             self.speak(f"I need your approval to {spoken}. Say yes or no.", barge=False)
             heard = self.listen_now().lower()
             print(f"(heard: {heard!r})")
-            if re.search(r"\b(yes|yeah|yep|approve|go ahead|do it|sure|okay)\b", heard):
-                return True
-            if re.search(r"\b(no|nope|deny|cancel|stop|don't)\b", heard):
+            if self._CONFIRM_NO.search(heard):
                 return False
-        self.speak("I didn't catch that, so I won't do it.", barge=False)
+            if self._CONFIRM_YES.search(heard):
+                return True
+            # unclear (empty, off-topic, etc.) - ask once more before defaulting to no
+        self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
         return False
