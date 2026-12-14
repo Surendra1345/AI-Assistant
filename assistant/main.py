@@ -191,6 +191,7 @@ def main():
 
     try:
         while True:
+            respond = None   # reset every loop so a failure before this is (re)assigned is never mistaken for a phone request
             try:
                 if request_queue is not None:
                     text, conf, respond = request_queue.get()
@@ -224,6 +225,14 @@ def main():
                 failures += 1
                 delay = min(2 * failures, 15)
                 print(f"(hiccup: {type(e).__name__}: {str(e)[:120]}. Retrying in {delay}s...)")
+                if respond is not None:
+                    # A phone request was mid-flight when this broke: its HTTP call is blocked on
+                    # result.get(timeout=90) in webserver.py. Without this it would just hang for
+                    # the full 90s instead of getting a clear answer right away.
+                    try:
+                        respond(f"Jarvis hit an error handling that ({type(e).__name__}: {str(e)[:150]}). Please try again.")
+                    except Exception:
+                        pass   # the phone's request may have already timed out on its own; nothing more we can do
                 time.sleep(delay)
     except (KeyboardInterrupt, EOFError):
         pass

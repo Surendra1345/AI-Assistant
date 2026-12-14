@@ -706,6 +706,69 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     assert any(":" in t for t in calls["spoken"])                    # the voice request (what time is it) still got spoken
 
 
+def test_phone_request_that_errors_gets_an_immediate_reply_not_a_90s_hang(monkeypatch):
+    """A phone request that raises inside handle()/agent.run() used to fall straight into the
+    outer hiccup/retry handler, which never called respond() - so the phone's HTTP call just sat
+    on its 90s timeout. It must now get a clear error back right away."""
+    import queue as queue_mod
+
+    class V:
+        def __init__(self):
+            self.visualizer = None
+            self._quit_sent = False
+        def listen(self):
+            if self._quit_sent:
+                threading.Event().wait()   # main() has exited; block this leaked daemon thread quietly
+            phone_handled.wait(timeout=5)
+            self._quit_sent = True
+            return "quit"
+        def using_speakers(self): return True
+        def speak(self, t, barge=True): pass
+        def confirm(self, d): return True
+
+    captured = {}
+    queue_ready = threading.Event()
+    phone_handled = threading.Event()
+
+    class FakeWebVisualizer:
+        def __init__(self, request_queue=None, open_browser=True, token=""):
+            captured["queue"] = request_queue
+            queue_ready.set()
+        def start(self): pass
+        def stop(self): pass
+
+    def failing_run(text, confidence=1.0):
+        raise RuntimeError("boom")
+
+    import assistant.voice as voicemod
+    import assistant.webserver as webservermod
+    monkeypatch.setattr(voicemod, "Voice", V)
+    monkeypatch.setattr(webservermod, "WebVisualizer", FakeWebVisualizer)
+    monkeypatch.setattr(config, "REMOTE_ACCESS", True)
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=failing_run), Approvals(lambda *a: None)))
+    monkeypatch.setattr(main, "greet", lambda v=None: None)
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
+    monkeypatch.setattr("sys.argv", ["assistant"])
+
+    phone_replies = queue_mod.Queue()
+    received = {}
+
+    def phone_client():
+        if not queue_ready.wait(timeout=5):
+            received["error"] = "request queue was never created"
+            return
+        captured["queue"].put(("trigger a failure", 1.0, phone_replies.put))
+        received["reply"] = phone_replies.get(timeout=5)   # must not need the full 90s timeout to arrive
+        phone_handled.set()
+
+    threading.Thread(target=phone_client, daemon=True).start()
+    with pytest.raises(SystemExit):
+        main.main()
+    assert "error" not in received, received.get("error")
+    assert "error" in received["reply"].lower() and "RuntimeError" in received["reply"]
+
+
 # ------------------------------------------------------------ own-voice handling: echo, strictness, smarter barge-in
 def test_own_voice_coming_back_is_ignored():
     v = Voice()
