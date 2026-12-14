@@ -89,6 +89,29 @@ def test_run_code_needs_approval_and_runs(services):
     assert "did not approve" in tools.execute_tool("run_code", {"language": "python", "code": "print('no')"})
 
 
+def test_risky_actions_are_logged_with_request_and_result(services, caplog):
+    """Every risky action must leave a record of what was asked, whether it was approved, and what
+    happened - not just exist silently unless something goes wrong."""
+    import logging
+    with caplog.at_level(logging.INFO, logger="safety"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('logged')"})
+    approval_logs = [r.message for r in caplog.records if r.name == "safety"]
+    assert any("approved (foreground)" in m and "run_code" in m for m in approval_logs)
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="tools"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('logged')"})
+    tool_logs = [r.message for r in caplog.records if r.name == "tools"]
+    assert any("risky action done" in m and "run_code" in m and "logged" in m for m in tool_logs)
+
+    caplog.clear()
+    services.interactive_confirm = lambda d: False
+    with caplog.at_level(logging.INFO, logger="safety"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('denied')"})
+    denial_logs = [r.message for r in caplog.records if r.name == "safety"]
+    assert any("denied (foreground)" in m for m in denial_logs)
+
+
 def test_blocked_and_workspace_paths():
     assert tools.execute_tool("read_file", {"path": "~/.ssh/id_rsa"}).startswith("ERROR")
     assert tools.execute_tool("write_file", {"path": "../escape.txt", "content": "x"}).startswith("ERROR")

@@ -3,6 +3,7 @@
 Risky tools carry a `describe` function: the text shown to you when approval is requested.
 """
 import json
+import logging
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import config, guard, macos, store
+
+log = logging.getLogger("tools")
 
 # ---------------------------------------------------------------- services (filled in by main.py)
 
@@ -51,17 +54,25 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
     spec = TOOLS.get(name)
     if not spec:
         return f"ERROR: unknown tool {name}"
+    description = None
     try:
         if guard.args_contain_secret(args):
             return guard.REFUSAL + " Tell the user you can't use or store passwords, card numbers or keys."
         if spec["risky"]:
-            ok = SERVICES.approvals.request(name, spec["describe"](args), task_id) if SERVICES.approvals else False
+            description = spec["describe"](args)
+            ok = SERVICES.approvals.request(name, description, task_id) if SERVICES.approvals else False
             if not ok:
                 return "The user did not approve this action. Do not retry it; tell them what you were going to do."
         out = spec["fn"](**{k: v for k, v in args.items() if v is not None})  # models sometimes send null for skipped options
         out = out if isinstance(out, str) else json.dumps(out, default=str)
-        return guard.redact(out)
+        result = guard.redact(out)
+        if spec["risky"]:
+            log.info("risky action done: tool=%s task=%s request=%r result=%r", name, task_id, description, result[:300])
+        return result
     except Exception as e:  # tool errors go back to the model so it can adapt
+        if spec["risky"]:
+            log.warning("risky action failed: tool=%s task=%s request=%r error=%s: %s",
+                        name, task_id, description, type(e).__name__, e)
         return f"ERROR: {type(e).__name__}: {e}"
 
 
