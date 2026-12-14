@@ -24,6 +24,13 @@ class Voice:
         self._stt = None
         self._wake = None
         self._speak_lock = threading.Lock()
+        # Only one thing may actually have the microphone open at a time. With REMOTE_ACCESS on,
+        # a background thread keeps calling record()/wait_for_wake() independently of the main
+        # thread's speak() (whose barge-in detection also opens an input stream) - without this,
+        # both could open a stream on the same device at once. record()/wait_for_wake() wait for
+        # it (they must capture what you said); speak()'s barge-in listening skips itself for that
+        # utterance rather than block your assistant's own reply on someone else's recording.
+        self._mic_lock = threading.Lock()
         self._sd = None
         self.last_rms = 0.0
         self.last_active = 0.0   # when we last spoke/heard a command: follow-ups need no wake word
@@ -132,7 +139,7 @@ class Voice:
         model = self._load_wake()
         sd = self._audio()
         print(f"Listening for '{config.WAKE_WORD.replace('_', ' ')}'...")
-        with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
+        with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
             peaks, last_hint = [], 0.0
             while True:
                 data, _ = stream.read(1280)
@@ -161,7 +168,7 @@ class Voice:
         self.last_rms = 0.0
         preroll, chunks, noise = deque(maxlen=5), [], []
         started, quiet, t0, t_start = False, 0.0, time.time(), 0.0
-        with sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
+        with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             while True:
                 data, _ = stream.read(block)
                 data = np.squeeze(data).copy()
@@ -620,13 +627,21 @@ class Voice:
             self.speaking, self.stop_requested = True, False
             self.speaking_text = clean
             stream = None
+            mic_locked = False
             if barge and self.barge_enabled() and threading.current_thread() is threading.main_thread():
-                try:
-                    stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
-                                                       device=self.input_device())
-                    stream.start()
-                except Exception:
-                    stream = None
+                # Non-blocking: if something else (e.g. the phone-triggered background listener)
+                # currently owns the mic, just speak without barge-in for this utterance rather
+                # than stall the reply waiting for it to finish.
+                if self._mic_lock.acquire(blocking=False):
+                    mic_locked = True
+                    try:
+                        stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
+                                                           device=self.input_device())
+                        stream.start()
+                    except Exception:
+                        stream = None
+                        self._mic_lock.release()
+                        mic_locked = False
             st = {"buf": [], "t": 0.0, "base": 0.0, "hot": 0, "k": 0, "gains": []}
             sentences = self._sentences(clean)
             pool = ThreadPoolExecutor(1)
@@ -660,6 +675,8 @@ class Voice:
                 if stream is not None:
                     stream.stop()
                     stream.close()
+                if mic_locked:
+                    self._mic_lock.release()
         self.last_spoken, self.spoke_end, self.speaking_text, self.speaking = clean, time.time(), "", False
         self.follow_until = time.time() + 15 if clean.rstrip().endswith("?") and barge else 0.0   # asked something: no wake word needed to answer
         if self.visualizer is not None:

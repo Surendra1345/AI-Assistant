@@ -3,6 +3,7 @@ Groq/Ollama brain path and fallback chain, barge-in, wake matching, config loade
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -409,6 +410,59 @@ def test_phone_cannot_resolve_approvals():
     assert "Done." not in reply and "no pending approval" not in reply.lower()
     # the same text from voice/local input still works exactly as before
     assert main.handle(agent, ap, "approve 1", from_phone=False) == "There's no pending approval with that number."
+
+
+# ------------------------------------------------------------ mic ownership (REMOTE_ACCESS's background
+# voice thread and speak()'s barge-in stream must never hold the microphone at the same time)
+def test_record_waits_for_the_mic_lock_before_opening_a_stream(monkeypatch):
+    """Simulates speak()'s barge-in stream holding the mic while record() (as called by the
+    background voice-feed thread with REMOTE_ACCESS on) wants it too: record() must wait its turn,
+    not open a second concurrent stream."""
+    order = []
+
+    class FakeStream:
+        def __enter__(self):
+            order.append("record_stream_open")
+            return self
+        def __exit__(self, *a): return False
+        def read(self, n): return np.zeros((n, 1), "float32"), False
+
+    v = Voice()
+    monkeypatch.setattr(v, "_audio", lambda: NS(InputStream=lambda **kw: FakeStream()))
+    monkeypatch.setattr(v, "input_device", lambda: None)
+    v._mic_lock.acquire()
+    order.append("lock_held_elsewhere")
+
+    def release_later():
+        time.sleep(0.05)
+        order.append("lock_released")
+        v._mic_lock.release()
+    threading.Thread(target=release_later, daemon=True).start()
+
+    v.record(max_seconds=1, silence_seconds=0.05, first_word_timeout=0.2)
+    assert order == ["lock_held_elsewhere", "lock_released", "record_stream_open"]
+
+
+def test_speak_skips_barge_in_rather_than_fight_over_the_mic(monkeypatch):
+    """If the background voice-feed thread already owns the mic (recording a phone-triggered or
+    voice request), speak()'s barge-in detection must not also try to open a stream - it should
+    just speak without barge-in for that utterance instead of stealing or blocking on the mic."""
+    v = Voice()
+    monkeypatch.setattr(v, "using_speakers", lambda: False)   # barge_enabled() -> True (auto, headphones)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    opened = []
+
+    def should_not_open(**kw):
+        opened.append(True)
+        raise AssertionError("must not open a second mic stream while one is in use")
+    monkeypatch.setattr(v, "_audio", lambda: NS(InputStream=should_not_open))
+
+    v._mic_lock.acquire()   # simulate the background thread owning the mic
+    try:
+        v.speak("hello there", barge=True)
+    finally:
+        v._mic_lock.release()
+    assert opened == []
 
 
 # ------------------------------------------------------------ voice logic that needs no mic
