@@ -140,8 +140,20 @@ class Agent:
         self.client = client            # Anthropic client or None
         self.task_id = task_id
         self.cancel = cancel
-        self.messages: list = []        # Anthropic-format history
-        self.oa_messages: list = []     # OpenAI-format history (Groq)
+        # Claude and Groq/Ollama each want their own native message format, so self.messages and
+        # self.oa_messages exist as the working list for whichever brain ran the most recent turn -
+        # but both are rebuilt at the start of every turn from self.history, the one canonical,
+        # brain-agnostic record of the conversation (plain {"role", "content"} text, no tool-call
+        # plumbing). That's what makes switching brains - on a same-turn fallback, or simply because
+        # a later turn lands on a different brain than an earlier one - not lose context: whichever
+        # brain runs next sees everything said so far, not just what it personally handled before.
+        # The cost is real: a brain can no longer see the exact tool calls a DIFFERENT brain made on
+        # an earlier turn, only the plain-text gist of what happened. Accepted deliberately - translating
+        # Anthropic tool_use/tool_result blocks into OpenAI function-calling format and back is a much
+        # larger, riskier change than this fix calls for.
+        self.history: list = []
+        self.messages: list = []        # Anthropic-format working list for the turn just run
+        self.oa_messages: list = []     # OpenAI-format working list for the turn just run (Groq/Ollama)
         self.turn_tools: set = set()    # tools actually called during the current request
         self.tool_schemas = tools.schemas(background=task_id is not None)
         self._last_extra: set = set()
@@ -266,7 +278,8 @@ class Agent:
 
     # ---- Anthropic
     def _run_claude(self, user_text: str) -> str:
-        self._trim(self.messages)
+        self._trim(self.history)
+        self.messages = [{"role": h["role"], "content": h["content"]} for h in self.history]
         start = len(self.messages)
         self.messages.append({"role": "user", "content": user_text})
         for _ in range(config.MAX_STEPS):
@@ -284,7 +297,9 @@ class Agent:
                 return f"The model call failed: {type(e).__name__}: {e}"
             self.messages.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason != "tool_use":
-                return "".join(b.text for b in resp.content if b.type == "text").strip() or "Done."
+                reply = "".join(b.text for b in resp.content if b.type == "text").strip() or "Done."
+                self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+                return reply
             results = []
             for b in resp.content:
                 if b.type == "tool_use":
@@ -346,7 +361,8 @@ class Agent:
 
     def _run_openai(self, user_text: str, name: str) -> str:
         import json
-        self._trim(self.oa_messages)
+        self._trim(self.history)
+        self.oa_messages = [{"role": h["role"], "content": h["content"]} for h in self.history]
         start = len(self.oa_messages)
         self.oa_messages.append({"role": "user", "content": user_text})
         oa_tools = _openai_tools(self._tools_for(user_text))
@@ -377,7 +393,9 @@ class Agent:
             calls = msg.get("tool_calls") or []
             self.oa_messages.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
-                return (msg.get("content") or "").strip() or "Done."
+                reply = (msg.get("content") or "").strip() or "Done."
+                self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+                return reply
             for c in calls:
                 try:
                     args = json.loads(c["function"].get("arguments") or "{}")
@@ -391,6 +409,7 @@ class Agent:
                         and not out.startswith(("ERROR", "Blocked"))):
                     said = phrasing.humanize(c["function"]["name"], out, args)
                     self.oa_messages.append({"role": "assistant", "content": said})
+                    self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": said}]
                     return said
         return STEP_LIMIT_MSG
 

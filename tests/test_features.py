@@ -258,6 +258,26 @@ def test_claude_failure_falls_to_groq(monkeypatch):
     assert a.run("hi") == "groq answer" and a.messages == []
 
 
+def test_switching_brains_mid_session_keeps_prior_context(monkeypatch):
+    """Claude and Groq used to keep two entirely separate histories, so a later turn landing on a
+    different brain than an earlier one had no memory of it at all. Turn 1 here is answered by
+    Claude; turn 2's Claude call fails and falls back to Groq, which must still see what was said
+    in turn 1 instead of starting from a blank history."""
+    monkeypatch.setattr(config, "GROQ_API_KEY", "x")
+    client = NS(messages=NS(create=lambda **k: NS(
+        stop_reason="end_turn", content=[NS(type="text", text="Got it, your dog is named Rex.")])))
+    a = Agent(client)
+    assert a.run("my dog is named Rex, remember that") == "Got it, your dog is named Rex."
+
+    class APIConnectionError(Exception): pass
+    a.client = NS(messages=NS(create=lambda **k: (_ for _ in ()).throw(APIConnectionError())))
+    seen = {}
+    a._chat_openai = lambda name, payload: (seen.__setitem__("payload", payload), msg("Rex is a good name."))[1]
+    assert a.run("what's my dog's name again?") == "Rex is a good name."
+    texts = [m["content"] for m in seen["payload"]["messages"] if isinstance(m.get("content"), str)]
+    assert any("Rex" in t for t in texts)   # Groq saw Claude's earlier turn, not a blank history
+
+
 def test_openai_history_trim_keeps_pairs():
     msgs = []
     for i in range(30):
