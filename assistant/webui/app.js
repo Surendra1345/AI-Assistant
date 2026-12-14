@@ -173,7 +173,11 @@ function draw() {
 }
 
 function connect() {
-  const es = new EventSource("/events");
+  // When remote access is on, the server requires this same token on /events (it carries live
+  // speech text); webserver.py puts it in the URL it opens on the Mac itself, so this is a no-op
+  // when remote access is off (no token in the URL -> query is empty -> server skips the check).
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const es = new EventSource(token ? `/events?token=${encodeURIComponent(token)}` : "/events");
   es.onmessage = (e) => {
     try {
       const msg = JSON.parse(e.data);

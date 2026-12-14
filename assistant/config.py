@@ -96,6 +96,10 @@ VISUALIZER_PORT = int(os.environ.get("VISUALIZER_PORT", "8765"))
 
 # Off by default: turning this on binds the web server to every network interface (not just this Mac),
 # so your phone can reach http://<this-Mac's-LAN-IP>:8765/chat on the same Wi-Fi and talk to the same
-# assistant, same conversation, same tools. No login, no encryption - fine on a home network you trust,
-# not something to port-forward onto the internet.
+# assistant, same conversation, same tools. Still no encryption - fine on a home network you trust, not
+# something to port-forward onto the internet - but every request now needs REMOTE_ACCESS_TOKEN, is
+# rate-limited, and is checked against a private-network IP (see webserver.py). Set your own token in
+# .env, or leave it blank and main.py generates a random one each run and prints the link to use.
 REMOTE_ACCESS = os.environ.get("REMOTE_ACCESS", "0") == "1"
+REMOTE_ACCESS_TOKEN = os.environ.get("REMOTE_ACCESS_TOKEN", "")
+REMOTE_ACCESS_RATE_LIMIT = int(os.environ.get("REMOTE_ACCESS_RATE_LIMIT", "30"))  # requests per IP per 60s

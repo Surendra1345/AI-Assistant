@@ -105,3 +105,97 @@ def test_remote_access_binds_to_every_interface(monkeypatch):
         assert v._ok and v._server.server_address[0] == "0.0.0.0"
     finally:
         v.stop()
+
+
+# ------------------------------------------------------------ phone access: token, rate limit, origin
+
+@pytest.fixture
+def token_server(monkeypatch):
+    monkeypatch.setattr(config, "REMOTE_ACCESS", False)   # still bind to 127.0.0.1 for the test
+    rq = queue.Queue()
+    v = WebVisualizer(port=0, open_browser=False, request_queue=rq, token="secret-123")
+    v.start()
+    assert v._ok
+    yield v, rq
+    v.stop()
+
+
+def _drain(rq, reply="ok"):
+    threading.Thread(target=lambda: rq.get(timeout=5)[2](reply), daemon=True).start()
+
+
+def test_message_without_token_is_rejected(token_server):
+    v, rq = token_server
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(v, "/api/message", {"text": "hello"})
+    assert e.value.code == 401
+
+
+def test_message_with_wrong_token_is_rejected(token_server):
+    v, rq = token_server
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{v.port}/api/message", data=json.dumps({"text": "hello"}).encode(),
+        headers={"Content-Type": "application/json", "X-Jarvis-Token": "nope"}, method="POST")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 401
+
+
+def test_message_with_correct_token_header_is_accepted(token_server):
+    v, rq = token_server
+    _drain(rq, "hi there")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{v.port}/api/message", data=json.dumps({"text": "hello"}).encode(),
+        headers={"Content-Type": "application/json", "X-Jarvis-Token": "secret-123"}, method="POST")
+    r = urllib.request.urlopen(req, timeout=5)
+    assert json.loads(r.read()) == {"reply": "hi there"}
+
+
+def test_message_with_correct_token_as_query_param_is_accepted(token_server):
+    v, rq = token_server
+    _drain(rq, "hi there")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{v.port}/api/message?token=secret-123", data=json.dumps({"text": "hello"}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    r = urllib.request.urlopen(req, timeout=5)
+    assert json.loads(r.read()) == {"reply": "hi there"}
+
+
+def test_rate_limit_blocks_excess_requests(monkeypatch):
+    monkeypatch.setattr(config, "REMOTE_ACCESS", False)
+    monkeypatch.setattr(config, "REMOTE_ACCESS_RATE_LIMIT", 2)
+    rq = queue.Queue()
+    v = WebVisualizer(port=0, open_browser=False, request_queue=rq, token="t")
+    v.start()
+    try:
+        for _ in range(2):
+            _drain(rq)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{v.port}/api/message", data=json.dumps({"text": "hi"}).encode(),
+                headers={"Content-Type": "application/json", "X-Jarvis-Token": "t"}, method="POST")
+            urllib.request.urlopen(req, timeout=5)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{v.port}/api/message", data=json.dumps({"text": "hi"}).encode(),
+            headers={"Content-Type": "application/json", "X-Jarvis-Token": "t"}, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        assert e.value.code == 429
+    finally:
+        v.stop()
+
+
+def test_non_private_address_is_refused():
+    from assistant.webserver import _is_private_address
+    assert _is_private_address("192.168.1.42") is True
+    assert _is_private_address("127.0.0.1") is True
+    assert _is_private_address("10.0.0.5") is True
+    assert _is_private_address("8.8.8.8") is False
+    assert _is_private_address("1.1.1.1") is False
+
+
+def test_chat_page_itself_needs_no_token(token_server):
+    """The static shell page is fine to load unauthenticated; only the API/SSE that can read or
+    change anything require the token."""
+    v, rq = token_server
+    r = _get(v, "/chat")
+    assert r.status == 200

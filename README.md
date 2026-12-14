@@ -60,12 +60,16 @@ A small browser page shows a glowing crystal-sphere that reacts live to your voi
 
 ## Using it from your phone (optional)
 
-Set `REMOTE_ACCESS=1` in `.env` and the same assistant - same conversation, same tools, same approval prompts - becomes reachable from any phone on the same Wi-Fi, via a simple text chat page at `http://<this-Mac's-LAN-IP>:8765/chat` (the exact address is printed when the assistant starts). Works from any phone's browser, Android included.
+Set `REMOTE_ACCESS=1` in `.env` and the same assistant - same conversation, same tools - becomes reachable from any phone on the same Wi-Fi, via a simple text chat page. When it starts, it prints the exact link to open, e.g. `http://192.168.1.23:8765/chat?token=AbC123...` - open that exact link on your phone (same Wi-Fi). Works from any phone's browser, Android included.
 
+- **Every request needs the token** in that link. Set your own with `REMOTE_ACCESS_TOKEN` in `.env`, or leave it blank and a new random one is generated and printed each time the assistant starts. Requests without the right token get a 401 and are never handed to the model.
+- **Requests are only accepted from your own network** (RFC1918/loopback addresses) - a request that looks like it came from the public internet (e.g. this got port-forwarded by mistake) is refused outright, token or not.
+- **Requests are rate-limited** per phone (`REMOTE_ACCESS_RATE_LIMIT`, default 30/minute) so a stuck page or a stranger who somehow got the link can't hammer the assistant.
+- **Approvals are voice/local-input only.** Even with the right token, typing "approve 3" from the phone chat page is refused - a pending risky action can only be approved by your own voice or by typing directly on the Mac, never over the phone connection.
 - Voice input on the page uses the *browser's own* speech recognition (not routed through the Mac's Whisper) - note this needs a "secure context" (https, or localhost), so it will likely be unavailable over a plain `http://<lan-ip>` page; text input always works regardless.
 - A reply to a phone message is sent back to the phone and is **not** also spoken aloud on the Mac.
-- There's no login and no encryption - this is meant for your own home Wi-Fi, not for exposing to the internet (don't port-forward this).
-- Off by default. When on, the web server binds to every network interface instead of just this machine, which is the only behavior change - everything else (voice, visualizer) works exactly as before.
+- There's still no encryption (plain http) - this is meant for your own home Wi-Fi, not for exposing to the internet (don't port-forward this).
+- Off by default. When on, the web server binds to every network interface instead of just this machine - everything else (voice, visualizer) works exactly as before.
 
 ## Running it as its own app (so macOS asks permission as "Jarvis", not your terminal/editor)
 
@@ -102,6 +106,8 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 | `BRAIN_ORDER` | `claude,groq,ollama` | Fallback order if one is rate-limited or unavailable |
 | `SHOW_VISUALIZER` | `1` | Crystal-sphere browser visualizer on/off |
 | `REMOTE_ACCESS` | `0` | Reach the assistant from your phone over Wi-Fi at `/chat` - see "Using it from your phone" above |
+| `REMOTE_ACCESS_TOKEN` | empty | Token phone requests must send; blank = a random one is generated and printed each run |
+| `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
 | `TTS_ENGINE` | `piper` | `piper` (offline), `say` (macOS built-in voices), or `elevenlabs` (most natural, needs an API key) |

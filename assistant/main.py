@@ -69,9 +69,13 @@ def make_ack(voice):
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
 
-def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.0) -> str:
+def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.0, from_phone: bool = False) -> str:
     m = QUICK_APPROVAL.match(text)  # fast path so approvals never wait on the model
     if m:
+        if from_phone:
+            # Approvals are voice/local-input only: a phone on the same Wi-Fi (even with a valid
+            # token) must not be able to approve a risky action by typing "approve 3".
+            return "Approvals can only be given by voice or by typing directly on the Mac, not over the phone connection."
         ok = approvals.resolve(int(m.group(2)), m.group(1).lower() == "approve")
         return "Done." if ok else "There's no pending approval with that number."
     if STOP_WORDS.match(text):  # "stop", "never mind"...: just stay quiet
@@ -134,12 +138,17 @@ def main():
     if not args.text:
         from .voice import Voice
         voice = Voice()
+        remote_token = ""
         if config.REMOTE_ACCESS:
             import queue
+            import secrets
             request_queue = queue.Queue()
+            # Phone access has no password otherwise: anyone on the Wi-Fi could reach /api/message.
+            # Always require a token - the user's own from .env, or a fresh one printed each run.
+            remote_token = config.REMOTE_ACCESS_TOKEN or secrets.token_urlsafe(16)
         if config.SHOW_VISUALIZER or config.REMOTE_ACCESS:
             from .webserver import WebVisualizer
-            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER)
+            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER, token=remote_token)
             vis.start()
             voice.visualizer = vis
     agent, approvals = build(voice)
@@ -195,7 +204,7 @@ def main():
                     print(f"You: {text}")
                 if respond is None and re.fullmatch(r"\W*(quit|exit|goodbye|stop listening)\W*", text, re.I):
                     break
-                reply = handle(agent, approvals, text, conf)
+                reply = handle(agent, approvals, text, conf, from_phone=respond is not None)
                 failures = 0
                 if not reply:
                     continue

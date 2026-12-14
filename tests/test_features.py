@@ -399,6 +399,18 @@ def test_quick_approval_with_punctuation_and_stop_words():
     assert ":" in main.handle(agent, ap, "what time is it")      # router, not the agent
 
 
+def test_phone_cannot_resolve_approvals():
+    """Approvals must be voice/local-input only. A phone request (from_phone=True) must never be
+    able to approve or deny a pending action, even with a perfectly formed "approve N"."""
+    ap = Approvals(lambda *a: None)
+    agent = NS(run=lambda t, confidence=1.0: "AGENT")
+    reply = main.handle(agent, ap, "approve 1", from_phone=True)
+    assert "voice" in reply.lower() or "mac" in reply.lower()
+    assert "Done." not in reply and "no pending approval" not in reply.lower()
+    # the same text from voice/local input still works exactly as before
+    assert main.handle(agent, ap, "approve 1", from_phone=False) == "There's no pending approval with that number."
+
+
 # ------------------------------------------------------------ voice logic that needs no mic
 def test_wake_word_matching(monkeypatch):
     monkeypatch.setattr(config, "WAKE_WORD", "hey_happy")
@@ -604,7 +616,7 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     queue_ready = threading.Event()
 
     class FakeWebVisualizer:
-        def __init__(self, request_queue=None, open_browser=True):
+        def __init__(self, request_queue=None, open_browser=True, token=""):
             captured["queue"] = request_queue
             queue_ready.set()
         def start(self): pass
