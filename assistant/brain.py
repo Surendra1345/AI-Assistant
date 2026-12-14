@@ -79,7 +79,7 @@ class _ToolFormat(Exception):
 # these calls and it succeeds, we answer with the result directly: half the model calls, so faster and far fewer
 # tokens against the rate limit.
 TERMINAL_TOOLS = {"add_todo", "complete_todo", "remember", "forget", "open_app", "open_url", "open_file", "set_volume",
-                  "cancel_task", "resolve_approval", "email_me", "calculate", "quit_app", "music_control"}
+                  "cancel_task", "email_me", "calculate", "quit_app", "music_control"}
 # ...but only for a short, single request. "Check my mail and note which companies I applied to" must NOT stop after the
 # first tool, so look-up tools (check_mail, list_todos...) are never terminal and multi-part requests always continue.
 _MULTI_PART = re.compile(r"\b(and|then|also|after that|afterwards|so that|which|who|when did|summar\w*|notes?)\b", re.I)
@@ -128,7 +128,7 @@ _TOOL_GROUPS = [
     (re.compile(r"code|script|python|bash|program|run |write|file|folder", re.I), {"run_code", "write_file", "list_dir"}),
     (re.compile(r"organi[sz]e|sort|clean|tidy|downloads|undo", re.I), {"organize_plan", "organize_apply", "organize_undo", "list_dir"}),
     (re.compile(r"task|background|approv|deny|pending|cancel", re.I),
-     {"list_background_tasks", "get_task_result", "cancel_task", "list_pending_approvals", "resolve_approval"}),
+     {"list_background_tasks", "get_task_result", "cancel_task", "list_pending_approvals"}),
     (re.compile(r"note|memor|forget|remember", re.I), {"list_notes", "read_note", "list_memories", "forget"}),
     (re.compile(r"volume|window|screen|music|song|spotify|play|pause|quit|close|url|website|link|brief|what.s up", re.I),
      {"set_volume", "list_windows", "active_window", "music_control", "quit_app", "open_url", "get_briefing"}),

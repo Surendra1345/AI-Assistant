@@ -2,7 +2,10 @@
 
 - Foreground request: asks you right away (spoken or typed).
 - Background task: parks the request; you get a notification and answer with
-  "approve 3" / "deny 3" (typed or spoken) or via the resolve_approval tool.
+  "approve 3" / "deny 3" (typed or spoken). This is matched directly against your own raw
+  input by a regex fast-path in main.handle(), before the model ever runs - there is
+  intentionally no tool the model can call to resolve an approval itself, so content it reads
+  (an email, a web page) can never talk it into self-approving.
 """
 import itertools
 import threading

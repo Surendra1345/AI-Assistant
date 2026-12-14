@@ -138,6 +138,16 @@ def test_background_agents_cannot_spawn_tasks():
     assert "start_background_task" in {s["name"] for s in tools.schemas()}
 
 
+def test_model_can_never_self_approve(services):
+    """There is no "resolve_approval" tool at all: approving/denying a pending action is only
+    reachable through the QUICK_APPROVAL regex fast-path in main.handle(), matched against the
+    user's own raw input before the model runs - never through a tool call the model (possibly
+    steered by untrusted content it read) could make on its own."""
+    assert "resolve_approval" not in {s["name"] for s in tools.schemas()}
+    assert "resolve_approval" not in {s["name"] for s in tools.schemas(background=True)}
+    assert tools.execute_tool("resolve_approval", {"approval_id": 1, "approve": True}) == "ERROR: unknown tool resolve_approval"
+
+
 def test_reminder_fires_once():
     tools.execute_tool("add_todo", {"title": "stand up", "due": "2000-01-01T00:00"})
     s = ReminderScheduler(lambda t, m: notes_sent.append((t, m)))

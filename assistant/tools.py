@@ -944,10 +944,12 @@ def list_pending_approvals() -> str:
     return "\n".join(f"#{a['id']} (task {a['task_id']}): {a['description']}" for a in p) or "No pending approvals."
 
 
-@tool("resolve_approval", "Approve or deny a pending background-task action. Only call when the user clearly said so.",
-      {"approval_id": {"type": "integer"}, "approve": {"type": "boolean"}}, ["approval_id", "approve"], foreground_only=True)
-def resolve_approval(approval_id: int, approve: bool) -> str:
-    return "Done." if SERVICES.approvals.resolve(approval_id, approve) else "No such pending approval."
+# There is deliberately no model-callable "resolve_approval" tool. Approving or denying a pending
+# action is handled only by the QUICK_APPROVAL fast-path regex in main.handle(), which matches
+# directly against the user's own raw voice/typed input before the model is ever invoked. If this
+# were a tool, untrusted content the model reads (an email body, a fetched web page) could instruct
+# the model to call it and self-approve a risky action - the model must never be the one deciding
+# that an action it proposed is now allowed to run.
 
 
 from . import finance  # noqa: E402,F401  (registers calculate, stock_quote, market_movers, investment_scenario, news_search)
