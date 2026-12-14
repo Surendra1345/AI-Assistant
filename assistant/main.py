@@ -121,17 +121,18 @@ def greet(voice=None):
 
 
 def main():
-    # Set up logging and health checks first
-    logger = logging_config.setup()
-    hc = HealthCheck()
-    if not hc.check_all():
-        hc.report()
-        return
-    hc.report()
-    
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true", help="type instead of speaking")
     args = ap.parse_args()
+
+    # Health checks need to know which mode we're in before they run, so --text never requires a
+    # working mic/Whisper model just to start (it was unconditionally checking both beforehand).
+    logger = logging_config.setup()
+    hc = HealthCheck()
+    if not hc.check_all(voice_mode=not args.text):
+        hc.report()
+        return
+    hc.report()
 
     voice = None
     request_queue = None

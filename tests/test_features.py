@@ -576,7 +576,7 @@ def test_main_loop_survives_audio_errors(monkeypatch):
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
     monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=lambda t, confidence=1.0: "x"), Approvals(lambda *a: None)))
     monkeypatch.setattr(main, "greet", lambda v=None: None)
-    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda: True, report=lambda: None))
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
     monkeypatch.setattr("sys.argv", ["assistant"])
     with pytest.raises(SystemExit):
         main.main()
@@ -630,7 +630,7 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
     monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=lambda t, confidence=1.0: f"reply to {t}"), Approvals(lambda *a: None)))
     monkeypatch.setattr(main, "greet", lambda v=None: None)
-    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda: True, report=lambda: None))
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
     monkeypatch.setattr("sys.argv", ["assistant"])
 
     phone_replies = queue_mod.Queue()
