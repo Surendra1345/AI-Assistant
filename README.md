@@ -51,8 +51,11 @@ Mid-conversation, you don't need to repeat the wake word for follow-ups ("and br
 
 ## Reliability features
 
-- **Startup health check** (`assistant/health.py`): checks the microphone, API keys, Mail permission, Whisper model, and Ollama before the voice loop starts, with actionable fixes for anything missing.
-- **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console only shows warnings/errors; the file has the full detail.
+- **Startup health check** (`assistant/health.py`): checks the microphone (by actually opening a short input stream, not just listing devices - that's what macOS's permission gate is really on), API keys, Mail permission, Whisper model, and Ollama before the voice loop starts, with actionable fixes for anything missing. `--text` mode skips the microphone/Whisper checks. `--health-check` runs a deeper pass (live model calls, the phone server) and exits - see "Install" above.
+- **One shared conversation history across models**: Claude and Groq/Ollama used to keep two separate histories, so a later turn landing on a different brain than an earlier one had no memory of it. Now there's one canonical history both rebuild their native message format from each turn, so a model switch (same-turn fallback, or just a later turn using a different brain) never starts from a blank slate. One accepted trade-off: a brain can't see the literal tool calls a *different* brain made earlier, only the plain-text gist.
+- **Retries with backoff**: every external call (models, Whisper, Mail, market data, page fetches) has a timeout; the ones prone to transient failures (model calls, market data, page fetches) retry with exponential backoff before giving up with a clear error - never a silent hang or a bare `except`.
+- **One microphone owner at a time**: with `REMOTE_ACCESS` on, a background thread listens continuously for voice input; it and the assistant's own barge-in detection (while it's talking) now share a lock so they can never both have the microphone open at once.
+- **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console shows warnings/errors by default, or everything with `--debug`; the file always has the full detail.
 - **Confidence-aware clarification**: Whisper's own confidence score comes along with every transcript. On merely imperfect but understandable speech, nothing changes. On genuinely very low confidence, the model is told to ask a short clarifying question with its best guess — the same judgment it already uses for garbled requests — rather than a hard-coded "did you mean that?" interrupting normal conversation.
 - **Privacy guard** (`assistant/guard.py`): blocks access to `~/.ssh`, `~/.aws`, Keychains, browser data; detects and redacts passwords, card numbers, API keys and similar secrets in anything read or returned.
 
@@ -88,11 +91,24 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 ## Safety model
 
 - **Risky actions always ask first**: sending email, running code, moving files. Foreground: spoken/typed yes-no. Background: a notification, then "approve N" / "deny N".
+- **The yes/no parser checks refusals first.** "No, don't do it" and "not sure" are refusals, not approvals - a refusal word anywhere in your reply wins, even if the same reply also contains a word that would otherwise read as a yes. Only a clear, unambiguous "yes" with no refusal word counts as approval; anything else (silence, "maybe", a mishearing) is treated as no.
+- **Only you can approve.** There is no tool the model can call to approve or deny a pending action - "approve N"/"deny N" is matched directly against your own raw voice/typed input by a fast-path check *before* the model ever runs, so content the model reads (an email, a web page) can never talk it into approving its own action.
 - File moves never delete and can be undone. Drafting is preferred over sending.
 - It can't read `~/.ssh`, `~/.aws`, `~/.gnupg`, or Keychains, and only writes inside `~/Assistant/workspace`.
 - Web pages and emails are treated as untrusted data; the model is told never to follow instructions found in them, and the approval prompt is the backstop.
+- **Every risky action is logged** (`~/Assistant/assistant.log`): what was asked, whether it was approved/denied/auto-approved, and - once it ran - the result or the error.
 - Honest limit: approved code runs as *you* (it isn't sandboxed). Read what it shows you before saying yes.
 - Set `AUTO_APPROVE_TOOLS` in `.env` only for tools you fully trust.
+
+## Running the tests
+
+```bash
+source .venv/bin/activate
+pytest                 # everything: confirmation parsing, phone auth, model fallback, tool safety, voice logic, etc.
+pytest tests/test_confirm.py -v     # one file, verbose
+```
+
+Tests mock the microphone, model APIs, and AppleScript calls, so the full suite runs on any machine - a Mac is only needed for the real assistant, not for `pytest`.
 
 ## Where things live
 
