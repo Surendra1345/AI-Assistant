@@ -41,7 +41,7 @@ def build(voice=None):
     ReminderScheduler(notify).start()
     if config.PROACTIVE:
         ProactiveMonitor(notify).start()
-    return Agent(client), approvals
+    return Agent(client, persist=True), approvals
 
 
 def text_confirm(description: str) -> bool:
@@ -49,7 +49,7 @@ def text_confirm(description: str) -> bool:
 
 
 STOP_WORDS = re.compile(r"^\W*(stop|quiet|enough|cancel|never ?mind|okay|ok|shh+|wait)\W*$", re.I)
-DISMISS = re.compile(r"^\W*(?:ok(?:ay)?\s+|alright\s+)?(thanks|thank you|cheers|that'?s all|that will be all|that'?ll be all|go to sleep|dismissed|"
+DISMISS = re.compile(r"^\W*(?:ok(?:ay)?\s+|alright\s+)?(thanks|thank you|cheers|good ?bye|bye|see you|good night|that'?s all|that will be all|that'?ll be all|go to sleep|dismissed|"
                      r"i'?m good|nothing else|that'?s it)(?:\s+(?:so much|a lot|very much))?(?:\s+\w+)?\W*$", re.I)
 # Said just before slow work starts, so the assistant never goes silent while it thinks.
 ACKS = {"web_search": "Searching now.", "news_search": "Checking the latest news.", "fetch_page": "Reading that page.",
@@ -66,6 +66,9 @@ def make_ack(voice):
     return ack
 
 
+# Ends the program. "Goodbye" is NOT here any more: it just ends the conversation (see DISMISS),
+# so Jarvis goes back to waiting for the wake word instead of shutting down.
+QUIT = re.compile(r"\W*(quit|exit|stop listening)\W*", re.I)
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
 
@@ -86,6 +89,20 @@ def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.
     if fast is not None:
         return fast
     return agent.run(text, confidence)
+
+
+def handle_phone(agent: Agent, approvals: Approvals, text: str, confidence: float, respond) -> str:
+    """A request typed on the phone. Any yes/no it needs goes back to the phone (respond.ask), not
+    out loud on the Mac where nobody may be listening - otherwise the phone just waits and times out.
+    Only this request's own question goes there: "approve 3" for background tasks stays Mac-only."""
+    ask = getattr(respond, "ask", None)
+    previous = approvals.interactive_confirm
+    if ask is not None:
+        approvals.interactive_confirm = ask
+    try:
+        return handle(agent, approvals, text, confidence, from_phone=True)
+    finally:
+        approvals.interactive_confirm = previous
 
 
 def _self_diagnosis() -> str:
@@ -171,8 +188,9 @@ def main():
               else f"Voice: {config.TTS_VOICE} (add ELEVENLABS_API_KEY to .env to use the Vikram voice).")
     if voice:
         if voice.using_speakers():
-            print(f"Using the laptop speakers: say '{config.WAKE_WORD.replace('_', ' ')}' before each request, and press Enter to stop it talking. "
-                  "(With earbuds you can talk over it and chat without the wake word.)")
+            print(f"Using the laptop speakers: say '{config.WAKE_WORD.replace('_', ' ')}' to start, then keep talking without it until "
+                  "you've been quiet a while or say 'thanks' or 'goodbye'. Press Enter to stop it talking. "
+                  "(With earbuds you can also talk over it.)")
         else:
             print("Headphones detected: you can talk over it, and keep chatting without the wake word.")
     print("Ready. Say or type 'quit' to exit.")
@@ -214,11 +232,16 @@ def main():
                     continue
                 if voice:
                     print(f"You: {text}")
-                if respond is None and re.fullmatch(r"\W*(quit|exit|goodbye|stop listening)\W*", text, re.I):
+                if respond is None and QUIT.fullmatch(text):
                     break
-                reply = handle(agent, approvals, text, conf, from_phone=respond is not None)
+                if respond is not None:
+                    reply = handle_phone(agent, approvals, text, conf, respond)
+                else:
+                    reply = handle(agent, approvals, text, conf)
                 failures = 0
                 if not reply:
+                    if respond is not None:
+                        respond("Okay.")               # the phone is waiting on an answer; never leave it hanging
                     continue
                 if respond is not None:
                     respond(reply)                     # phone request: send the HTTP reply back, don't also speak locally
@@ -237,7 +260,7 @@ def main():
                 print(f"(hiccup: {type(e).__name__}: {str(e)[:120]}. Retrying in {delay}s...)")
                 if respond is not None:
                     # A phone request was mid-flight when this broke: its HTTP call is blocked on
-                    # result.get(timeout=90) in webserver.py. Without this it would just hang for
+                    # next_item(timeout=90) in webserver.py. Without this it would just hang for
                     # the full 90s instead of getting a clear answer right away.
                     try:
                         respond(f"Jarvis hit an error handling that ({type(e).__name__}: {str(e)[:150]}). Please try again.")

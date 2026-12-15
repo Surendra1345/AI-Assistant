@@ -1,4 +1,4 @@
-"""Tiny SQLite layer for to-dos/reminders and background task records."""
+"""Tiny SQLite layer for to-dos/reminders, background task records, memories and saved conversation."""
 import sqlite3
 import threading
 
@@ -34,6 +34,16 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 CREATE TABLE IF NOT EXISTS reported (
     task_id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS chat_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_summaries (
+    day TEXT PRIMARY KEY,
+    summary TEXT NOT NULL
 );
 """
 

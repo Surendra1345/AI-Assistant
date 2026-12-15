@@ -36,12 +36,19 @@ async function send(text) {
   if (!text) return;
   addMsg(text, "user");
   input.value = "";
+  await post("/api/message", { text });
+}
+
+// POST to Jarvis and show what comes back: the final reply, or a yes/no question that a risky
+// action (sending an email, running code...) needs first. Answering it posts to /api/approval,
+// which in turn comes back with the reply (or another question).
+async function post(path, payload) {
   const placeholder = addMsg("...", "bot", true);
   try {
-    const r = await fetch("/api/message", {
+    const r = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Jarvis-Token": authToken },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(payload),
     });
     if (r.status === 401) {
       placeholder.remove();
@@ -55,6 +62,10 @@ async function send(text) {
     }
     const data = await r.json();
     placeholder.remove();
+    if (data.approval) {
+      askApproval(data.approval);
+      return;
+    }
     const reply = data.reply || data.error || "(no reply)";
     addMsg(reply, "bot");
     speak(reply);
@@ -62,6 +73,29 @@ async function send(text) {
     placeholder.remove();
     addMsg("Couldn't reach Jarvis - check you're on the same Wi-Fi as the Mac.", "bot");
   }
+}
+
+function askApproval(approval) {
+  const box = addMsg(`I need your approval to ${approval.description}`, "bot");
+  box.classList.add("approval");
+  speak(`I need your approval to ${approval.description.split("\n")[0]}`);
+  const row = document.createElement("div");
+  row.className = "approval-buttons";
+  const answer = (approve) => {
+    row.remove();
+    addMsg(approve ? "Approve" : "Deny", "user");
+    post("/api/approval", { id: approval.id, approve });
+  };
+  for (const [label, approve] of [["Approve", true], ["Deny", false]]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = approve ? "approve" : "deny";
+    b.addEventListener("click", () => answer(approve));
+    row.appendChild(b);
+  }
+  box.appendChild(row);
+  log.scrollTop = log.scrollHeight;
 }
 
 form.addEventListener("submit", (e) => {

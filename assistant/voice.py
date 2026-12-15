@@ -31,6 +31,10 @@ class Voice:
         # it (they must capture what you said); speak()'s barge-in listening skips itself for that
         # utterance rather than block your assistant's own reply on someone else's recording.
         self._mic_lock = threading.Lock()
+        # Set while confirm() asks for a yes/no. Anything else that is waiting on the mic (the
+        # wake-word loop, or a recording nobody has started speaking into yet) gives the mic up at
+        # once, so the yes/no is heard instead of both sides waiting on each other forever.
+        self._listen_paused = threading.Event()
         self._sd = None
         self.last_rms = 0.0
         self.last_active = 0.0   # when we last spoke/heard a command: follow-ups need no wake word
@@ -96,7 +100,7 @@ class Voice:
     def followup_seconds(self) -> int:
         if config.FOLLOWUP_SECONDS >= 0:
             return config.FOLLOWUP_SECONDS
-        return 35 if self.using_speakers() else 45   # a conversation stays open; "thanks" or silence closes it
+        return 120   # a conversation stays open until 2 minutes of quiet; "thanks" or "goodbye" closes it
 
     def _load_stt(self):
         if self._stt is None:
@@ -131,10 +135,11 @@ class Voice:
         x_float = np.clip(x_float, -32768, 32767)
         return x_float.astype("int16")
 
-    def wait_for_wake(self):
+    def wait_for_wake(self) -> bool:
+        """Block until the wake word is heard (True), or until confirm() needs the mic (False)."""
         if config.WAKE_MODE == "enter":
             input("\n[Press Enter, then speak] ")
-            return
+            return True
         import numpy as np
         model = self._load_wake()
         sd = self._audio()
@@ -142,6 +147,8 @@ class Voice:
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
             peaks, last_hint = [], 0.0
             while True:
+                if self._listen_paused.is_set():
+                    return False
                 data, _ = stream.read(1280)
                 x = np.squeeze(data)
                 peaks = (peaks + [int(np.abs(x).max())])[-30:]       # ~2.4 s of history
@@ -153,12 +160,13 @@ class Voice:
                 if top > config.WAKE_THRESHOLD:
                     if hasattr(model, "reset"):
                         model.reset()
-                    return
+                    return True
 
     def record(self, max_seconds: float = None, silence_seconds: float = None, first_word_timeout: float = 6,
-               min_threshold: float = 0.003):
+               min_threshold: float = 0.003, interruptible: bool = True):
         """Record until you stop talking. Returns float32 mono audio at 16 kHz (empty if nothing was said).
-        Keeps a 0.5 s pre-roll so the first syllable isn't clipped; max_seconds counts from when you start talking."""
+        Keeps a 0.5 s pre-roll so the first syllable isn't clipped; max_seconds counts from when you start talking.
+        interruptible: give up (empty audio) if confirm() needs the mic before anyone starts talking."""
         import numpy as np
         from collections import deque
         max_seconds = config.MAX_REQUEST_SECONDS if max_seconds is None else max_seconds
@@ -181,6 +189,8 @@ class Voice:
                 # quietest block = true room noise; capped so normal speech is always detectable
                 threshold = min(max(0.03, min_threshold), max(min_threshold, 4 * min(noise)))
                 if not started:
+                    if interruptible and self._listen_paused.is_set():
+                        return np.zeros(0, dtype="float32")
                     preroll.append(data)
                     if len(noise) >= 3 and rms > threshold:
                         started, t_start = True, time.time()
@@ -324,6 +334,9 @@ class Voice:
         if self.visualizer is not None:
             self.visualizer.set_mode("listening")
         while True:
+            if self._listen_paused.is_set():
+                self._wait_while_paused()
+                return ""
             wake = config.WAKE_WORD.split("_")[-1].capitalize()
             # Only bias Whisper toward the wake word when we're actually waiting for it cold.
             # Mid-conversation (follow-up window) or right after pressing Enter (push-to-talk),
@@ -383,18 +396,51 @@ class Voice:
         text, conf = self.transcribe(audio)
         return "" if self._is_echo(text) else text
 
-    def listen(self) -> str:
-        if self.barged:
-            return self._listen_after_barge()
-        if config.WAKE_MODE != "whisper" and time.time() < self.follow_until:   # we just asked a question: hear the answer
-            text, self.last_conf = self.transcribe(self.record(first_word_timeout=6, min_threshold=0.006))
+    def _wait_while_paused(self):
+        while self._listen_paused.is_set():
+            time.sleep(0.05)
+
+    def in_conversation(self) -> bool:
+        """True while a conversation is open: right after it spoke or heard you, until you've been
+        quiet for followup_seconds() (default 2 minutes), or after it asked you a question."""
+        now = time.time()
+        return now < self.follow_until or (self.last_active > 0 and now - self.last_active < self.followup_seconds())
+
+    def _listen_in_conversation(self) -> str:
+        """Mid-conversation: just talk, no wake word. Noise, echoes of its own voice and filler words
+        are ignored without ending the conversation; only real silence for the whole window ends it."""
+        told = False
+        while self.in_conversation() and not self._listen_paused.is_set():
+            if not told:
+                print("(still listening - just talk, no need for the wake word)")
+                told = True
+            if self.visualizer is not None:
+                self.visualizer.set_mode("listening")
+            left = max(self.follow_until, self.last_active + self.followup_seconds()) - time.time()
+            audio = self.record(first_word_timeout=max(1.0, min(left, 10.0)), min_threshold=0.006)
+            if not len(audio):
+                continue
+            text, self.last_conf = self.transcribe(audio)
             if text and self._plausible_followup(text):
                 self.last_active = time.time()
                 return text
-            self.follow_until = 0.0
+        self.follow_until = 0.0
+        return ""
+
+    def listen(self) -> str:
+        if self._listen_paused.is_set():         # confirm() is using the mic right now
+            self._wait_while_paused()
+            return ""
+        if self.barged:
+            return self._listen_after_barge()
         if config.WAKE_MODE == "whisper":
             return self._listen_whisper()
-        self.wait_for_wake()
+        text = self._listen_in_conversation()
+        if text or self._listen_paused.is_set():
+            return text
+        if not self.wait_for_wake():             # confirm() took the mic: hand it over, then start again
+            self._wait_while_paused()
+            return ""
         print("(heard wake word, listening...)")
         subprocess.run(["afplay", "/System/Library/Sounds/Tink.aiff"]) if macos.IS_MAC else None
         time.sleep(0.25)  # let the chime fade so the mic doesn't hear it
@@ -407,7 +453,8 @@ class Voice:
 
     def listen_now(self) -> str:
         """Record immediately, no wake word (used for yes/no approvals)."""
-        return self.transcribe(self.record(max_seconds=8, first_word_timeout=8), prompt="Yes. No. Yes, approve. No, deny.")[0]
+        return self.transcribe(self.record(max_seconds=8, first_word_timeout=8, interruptible=False),
+                               prompt="Yes. No. Yes, approve. No, deny.")[0]
 
     # ---- speaking
     def _piper_voice(self):
@@ -691,8 +738,22 @@ class Voice:
     # "not sure" contains "sure"). Only a reply with NO refusal word and at least one clear
     # affirmative word counts as yes. Anything else - silence, "maybe", "what?" - is unclear and
     # is treated as no (after a retry), never as an approval.
+    # Phrases that mean yes even though they contain a refusal word ("yes, why not", "no problem").
+    # They're turned into "yes" before the refusal check, so "why not" is a yes, while "no, don't"
+    # or "of course not" still contain a refusal word afterwards and stay a no.
+    _CONFIRM_YES_IDIOMS = re.compile(r"\b(why not|no problem|not a problem|no worries|of course|absolutely|definitely)\b")
     _CONFIRM_NO = re.compile(r"\b(no|nope|nah|negative|don'?t|do\s*not|dont|cancel|deny|denied|stop|wait|not)\b")
     _CONFIRM_YES = re.compile(r"\b(yes|yeah|yep|yup|affirmative|approve|approved|go\s*ahead|do\s*it|confirmed|correct|sure|okay|ok)\b")
+
+    @classmethod
+    def parse_confirm(cls, heard: str):
+        """True for a clear yes, False for any refusal, None when it's unclear (ask again)."""
+        heard = cls._CONFIRM_YES_IDIOMS.sub(" yes ", (heard or "").lower())
+        if cls._CONFIRM_NO.search(heard):
+            return False
+        if cls._CONFIRM_YES.search(heard):
+            return True
+        return None
 
     def confirm(self, description: str) -> bool:
         """Spoken yes/no approval. Strict: refusal words are checked first and win; only a
@@ -701,14 +762,17 @@ class Voice:
         spoken = first if len(first) <= 140 and "\n" not in description else first[:100].rsplit(" ", 1)[0] + ", the details are on screen"
         if "\n" in description or len(description) > 140:
             print(f"\n  APPROVAL NEEDED:\n  {description}\n")     # long text (code, email body) is shown, not read out
-        for _ in range(2):
-            self.speak(f"I need your approval to {spoken}. Say yes or no.", barge=False)
-            heard = self.listen_now().lower()
-            print(f"(heard: {heard!r})")
-            if self._CONFIRM_NO.search(heard):
-                return False
-            if self._CONFIRM_YES.search(heard):
-                return True
-            # unclear (empty, off-topic, etc.) - ask once more before defaulting to no
-        self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
-        return False
+        self._listen_paused.set()        # make the wake-word listener (phone mode) hand over the mic
+        try:
+            for _ in range(2):
+                self.speak(f"I need your approval to {spoken}. Say yes or no.", barge=False)
+                heard = self.listen_now().lower()
+                print(f"(heard: {heard!r})")
+                answer = self.parse_confirm(heard)
+                if answer is not None:
+                    return answer
+                # unclear (empty, off-topic, etc.) - ask once more before defaulting to no
+            self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
+            return False
+        finally:
+            self._listen_paused.clear()

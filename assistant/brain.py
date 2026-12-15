@@ -1,11 +1,12 @@
 """The agent loop: you speak a goal, the model plans, calls tools, observes, and answers."""
+import logging
 import re
 import threading
 import time
 from datetime import datetime
 from typing import Optional
 
-from . import config, phrasing, tools
+from . import chatlog, config, phrasing, tools
 
 SYSTEM = """You are {name}, the user's personal AI assistant on their MacBook, in the spirit of Tony Stark's JARVIS: calm, capable, quietly witty, always one step ahead. You act on their behalf using tools.
 
@@ -51,6 +52,12 @@ def _system_prompt() -> str:
     except Exception:
         mem = ""
     known = f"\n\nWhat you remember about the user:\n{mem}" if mem else ""
+    try:
+        earlier = chatlog.summary_block()
+    except Exception:
+        earlier = ""
+    if earlier:
+        known += f"\n\nEarlier conversations with the user (one line per day):\n{earlier}"
     title_rule = (f'Address the user as "{config.USER_TITLE}" now and then (not in every sentence).' if config.USER_TITLE
                   else "Use the user's name only occasionally, if you know it.")
     system = SYSTEM.replace("{name}", config.ASSISTANT_NAME).replace("{title_rule}", title_rule)
@@ -136,7 +143,8 @@ _TOOL_GROUPS = [
 
 
 class Agent:
-    def __init__(self, client, task_id: Optional[int] = None, cancel: Optional[threading.Event] = None):
+    def __init__(self, client, task_id: Optional[int] = None, cancel: Optional[threading.Event] = None,
+                 persist: bool = False):
         self.client = client            # Anthropic client or None
         self.task_id = task_id
         self.cancel = cancel
@@ -152,6 +160,17 @@ class Agent:
         # Anthropic tool_use/tool_result blocks into OpenAI function-calling format and back is a much
         # larger, riskier change than this fix calls for.
         self.history: list = []
+        # persist=True (only the main conversation, set in main.build) saves every turn to the
+        # database and picks the recent conversation back up after a restart - see chatlog.py.
+        self.persist = persist and task_id is None
+        self._summarised_day = ""
+        if self.persist:
+            try:
+                chatlog.update_summaries()
+                self._summarised_day = datetime.now().strftime("%Y-%m-%d")
+                self.history = chatlog.load_recent()
+            except Exception as e:
+                logging.getLogger("brain").warning(f"couldn't load the saved conversation: {e}")
         self.messages: list = []        # Anthropic-format working list for the turn just run
         self.oa_messages: list = []     # OpenAI-format working list for the turn just run (Groq/Ollama)
         self.turn_tools: set = set()    # tools actually called during the current request
@@ -175,6 +194,20 @@ class Agent:
         keep = _CORE_TOOLS | extra | self._last_extra
         self._last_extra = extra
         return [t for t in self.tool_schemas if t["name"] in keep]
+
+    def _record_turn(self, user_text: str, reply: str):
+        """Add a finished turn to the shared history, and save it when this is the main conversation."""
+        self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+        if not self.persist:
+            return
+        try:
+            chatlog.save_turn(user_text, reply)
+            today = datetime.now().strftime("%Y-%m-%d")
+            if today != self._summarised_day:     # running past midnight: summarise the day that just ended
+                chatlog.update_summaries()
+                self._summarised_day = today
+        except Exception as e:
+            logging.getLogger("brain").warning(f"couldn't save the conversation: {e}")
 
     @staticmethod
     def _trim(msgs: list):
@@ -298,7 +331,7 @@ class Agent:
             self.messages.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason != "tool_use":
                 reply = "".join(b.text for b in resp.content if b.type == "text").strip() or "Done."
-                self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+                self._record_turn(user_text, reply)
                 return reply
             results = []
             for b in resp.content:
@@ -394,7 +427,7 @@ class Agent:
             self.oa_messages.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
                 reply = (msg.get("content") or "").strip() or "Done."
-                self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+                self._record_turn(user_text, reply)
                 return reply
             for c in calls:
                 try:
@@ -409,7 +442,7 @@ class Agent:
                         and not out.startswith(("ERROR", "Blocked"))):
                     said = phrasing.humanize(c["function"]["name"], out, args)
                     self.oa_messages.append({"role": "assistant", "content": said})
-                    self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": said}]
+                    self._record_turn(user_text, said)
                     return said
         return STEP_LIMIT_MSG
 
