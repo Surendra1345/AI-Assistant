@@ -11,6 +11,7 @@ import ipaddress
 import json
 import logging
 import queue
+import secrets
 import threading
 import time
 import webbrowser
@@ -94,14 +95,20 @@ class _Handler(BaseHTTPRequestHandler):
             return (429, {"error": "Too many requests - slow down a little."})
         return None
 
+    def _route(self) -> str:
+        """The request path without its ?query. The links Jarvis prints carry ?token=..., so every
+        route has to be matched on the bare path, or /chat?token=... would 404."""
+        return urlsplit(self.path).path
+
     def do_GET(self):
-        if self.path == "/":
+        path = self._route()
+        if path == "/":
             self._serve_file("index.html")
-        elif self.path in ("/style.css", "/app.js", "/chat.html", "/chat.css", "/chat.js"):
-            self._serve_file(self.path.lstrip("/"))
-        elif self.path == "/chat":
+        elif path in ("/style.css", "/app.js", "/chat.html", "/chat.css", "/chat.js"):
+            self._serve_file(path.lstrip("/"))
+        elif path == "/chat":
             self._serve_file("chat.html")
-        elif self.path.split("?", 1)[0] == "/events":
+        elif path == "/events":
             if self.server.request_queue is not None:   # SSE carries live conversation text - gate it like the API
                 err = self._check_remote_request()
                 if err:
@@ -112,7 +119,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/api/message":
+        path = self._route()
+        if path == "/api/approval":
+            self._handle_approval()
+            return
+        if path != "/api/message":
             self.send_error(404)
             return
         if self.server.request_queue is None:
@@ -133,14 +144,46 @@ class _Handler(BaseHTTPRequestHandler):
         if not text:
             self._json(400, {"error": "Empty message."})
             return
-        result: "queue.Queue" = queue.Queue(maxsize=1)
-        self.server.request_queue.put((text, 1.0, result.put))
+        exchange = PhoneExchange(self.server)
+        self.server.request_queue.put((text, 1.0, exchange))
+        self._send_next(exchange)
+
+    def _send_next(self, exchange: "PhoneExchange"):
+        """Answer the phone with whatever the assistant produces next: the final reply, or a
+        yes/no question it needs answered first (the phone then answers via /api/approval)."""
         try:
-            reply = result.get(timeout=self.REPLY_TIMEOUT)
+            item = exchange.next_item(timeout=self.REPLY_TIMEOUT)
         except queue.Empty:
             self._json(504, {"error": "Jarvis took too long to reply."})
             return
-        self._json(200, {"reply": reply})
+        self._json(200, item)
+
+    def _handle_approval(self):
+        """The phone's answer to a yes/no question that a request it sent is waiting on. Only the
+        request that asked can be answered this way (its id is random and short-lived); background
+        task approvals stay voice/Mac-only."""
+        if self.server.request_queue is None:
+            self._json(503, {"error": "Remote chat isn't wired up on this run."})
+            return
+        err = self._check_remote_request()
+        if err:
+            self._json(*err)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            approval_id = str(body.get("id", ""))
+            approve = body.get("approve") is True     # anything but a real true is a no
+        except (ValueError, json.JSONDecodeError, AttributeError):
+            self._json(400, {"error": "Bad request."})
+            return
+        exchange = self.server.pop_phone_approval(approval_id)
+        if exchange is None:
+            self._json(404, {"error": "That question has expired. Send your request again."})
+            return
+        log.info("phone answered approval %s: %s", approval_id, "approve" if approve else "deny")
+        exchange.answer(approve)
+        self._send_next(exchange)
 
     def _json(self, status: int, payload: dict):
         data = json.dumps(payload).encode()
@@ -170,6 +213,40 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.unregister_client(q)
 
 
+class PhoneExchange:
+    """One phone request in flight. main.py calls it like the old respond() function to send the
+    final reply, and calls ask() when a risky action needs a yes/no: the question goes to the phone
+    (as the answer to its pending HTTP call) and ask() waits for the phone's /api/approval answer.
+    No answer in time, or anything but an explicit approve, is a no."""
+
+    APPROVAL_TIMEOUT = 120   # seconds the phone has to answer a yes/no question
+
+    def __init__(self, server: "VisualizerHTTPServer"):
+        self._server = server
+        self._out: "queue.Queue" = queue.Queue()
+        self._answers: "queue.Queue" = queue.Queue()
+
+    def __call__(self, reply: str):
+        self._out.put({"reply": reply})
+
+    def ask(self, description: str) -> bool:
+        approval_id = self._server.register_phone_approval(self)
+        self._out.put({"approval": {"id": approval_id, "description": description}})
+        try:
+            approved = self._answers.get(timeout=self.APPROVAL_TIMEOUT)
+        except queue.Empty:
+            approved = False
+        finally:
+            self._server.pop_phone_approval(approval_id)
+        return approved is True
+
+    def answer(self, approve: bool):
+        self._answers.put(approve is True)
+
+    def next_item(self, timeout: float) -> dict:
+        return self._out.get(timeout=timeout)
+
+
 class VisualizerHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -182,6 +259,17 @@ class VisualizerHTTPServer(ThreadingHTTPServer):
         self.rate_limit = rate_limit         # max requests per IP per 60s
         self._requests_by_ip: dict = defaultdict(deque)
         self._rate_lock = threading.Lock()
+        self._phone_approvals: dict = {}     # approval id -> PhoneExchange waiting on the phone's yes/no
+
+    def register_phone_approval(self, exchange: "PhoneExchange") -> str:
+        approval_id = secrets.token_urlsafe(9)
+        with self._lock:
+            self._phone_approvals[approval_id] = exchange
+        return approval_id
+
+    def pop_phone_approval(self, approval_id: str) -> Optional["PhoneExchange"]:
+        with self._lock:
+            return self._phone_approvals.pop(approval_id, None)
 
     def allow_request(self, ip: str) -> bool:
         """Fixed 60s window per IP: drop timestamps older than a minute, then check the count."""

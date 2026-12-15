@@ -42,3 +42,9 @@ main {
 }
 #mic { padding: 10px 14px; background: var(--bubble-bot); }
 #mic.listening { background: #da3633; }
+
+.msg.approval { white-space: pre-wrap; }
+.approval-buttons { display: flex; gap: 8px; margin-top: 8px; }
+.approval-buttons button { flex: 1; padding: 8px; border: 0; border-radius: 8px; font-size: 15px; color: #fff; }
+.approval-buttons .approve { background: #2e7d32; }
+.approval-buttons .deny { background: #c62828; }

@@ -66,7 +66,7 @@ ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "9375G6zswFk7v9bKTVQ
 ELEVENLABS_MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_flash_v2_5")            # fast, cheap (half price per character)
 ELEVENLABS_MONTHLY_CHARS = int(os.environ.get("ELEVENLABS_MONTHLY_CHARS", "9000"))    # stop using it past this (free plan = 10,000)
 TTS_RATE = int(os.environ.get("TTS_RATE", "170"))                 # macOS voice speed, words per minute
-FOLLOWUP_SECONDS = int(os.environ.get("FOLLOWUP_SECONDS", "-1"))   # keep the conversation open: accept requests without the wake word for N seconds after it speaks; -1 = auto (20 on speakers, 30 with headphones), 0 = always need the wake word
+FOLLOWUP_SECONDS = int(os.environ.get("FOLLOWUP_SECONDS", "-1"))   # conversation mode: after it speaks or hears you, keep listening without the wake word until you have been quiet this many seconds; -1 = auto (120), 0 = always need the wake word
 TTS_VOICE = os.environ.get("TTS_VOICE", "Samantha")
 
 # Background tasks. Keep low on an 8 GB Air.

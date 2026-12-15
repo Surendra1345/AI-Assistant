@@ -47,7 +47,7 @@ Mail tools go through the Mail app, and check every account you've added there �
 | "How's task 2 going?" / "Cancel task 2" | Status / cancel |
 | "approve 3" / "deny 3" | Answers an approval a background task is waiting on |
 
-Mid-conversation, you don't need to repeat the wake word for follow-ups ("and bread", "make it 4pm instead"). Pressing Enter also skips the wake word for one request.
+Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "quit" or "exit" stops the program. Pressing Enter also skips the wake word for one request.
 
 ## Reliability features
 
@@ -57,6 +57,7 @@ Mid-conversation, you don't need to repeat the wake word for follow-ups ("and br
 - **One microphone owner at a time**: with `REMOTE_ACCESS` on, a background thread listens continuously for voice input; it and the assistant's own barge-in detection (while it's talking) now share a lock so they can never both have the microphone open at once.
 - **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console shows warnings/errors by default, or everything with `--debug`; the file always has the full detail.
 - **Confidence-aware clarification**: Whisper's own confidence score comes along with every transcript. On merely imperfect but understandable speech, nothing changes. On genuinely very low confidence, the model is told to ask a short clarifying question with its best guess — the same judgment it already uses for garbled requests — rather than a hard-coded "did you mean that?" interrupting normal conversation.
+- **Conversation memory** (`assistant/chatlog.py`): every exchange is saved to `~/Assistant/assistant.db`, and the last 12 hours are loaded back when Jarvis starts, so a restart doesn't wipe the conversation. Each older day is kept as a one-line summary, and the last week of summaries is given to the model. Secrets are redacted before saving, and raw messages older than 30 days are deleted.
 - **Privacy guard** (`assistant/guard.py`): blocks access to `~/.ssh`, `~/.aws`, Keychains, browser data; detects and redacts passwords, card numbers, API keys and similar secrets in anything read or returned.
 
 ## Visualizer (optional)
@@ -70,7 +71,8 @@ Set `REMOTE_ACCESS=1` in `.env` and the same assistant - same conversation, same
 - **Every request needs the token** in that link. Set your own with `REMOTE_ACCESS_TOKEN` in `.env`, or leave it blank and a new random one is generated and printed each time the assistant starts. Requests without the right token get a 401 and are never handed to the model.
 - **Requests are only accepted from your own network** (RFC1918/loopback addresses) - a request that looks like it came from the public internet (e.g. this got port-forwarded by mistake) is refused outright, token or not.
 - **Requests are rate-limited** per phone (`REMOTE_ACCESS_RATE_LIMIT`, default 30/minute) so a stuck page or a stranger who somehow got the link can't hammer the assistant.
-- **Approvals are voice/local-input only.** Even with the right token, typing "approve 3" from the phone chat page is refused - a pending risky action can only be approved by your own voice or by typing directly on the Mac, never over the phone connection.
+- **Background approvals are voice/local-input only.** Even with the right token, typing "approve 3" from the phone chat page is refused - a background task's pending action can only be approved by your own voice or by typing directly on the Mac.
+- **Your own phone requests ask on the phone.** If something you typed on the phone needs a yes (sending an email, running code), the question shows on the phone with Approve and Deny buttons instead of being asked out loud on the Mac. No answer within 2 minutes counts as no.
 - Voice input on the page uses the *browser's own* speech recognition (not routed through the Mac's Whisper) - note this needs a "secure context" (https, or localhost), so it will likely be unavailable over a plain `http://<lan-ip>` page; text input always works regardless.
 - A reply to a phone message is sent back to the phone and is **not** also spoken aloud on the Mac.
 - There's still no encryption (plain http) - this is meant for your own home Wi-Fi, not for exposing to the internet (don't port-forward this).
