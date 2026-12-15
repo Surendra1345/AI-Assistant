@@ -1,6 +1,6 @@
 # Mac Assistant ("Jarvis")
 
-A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 46 tools — mail, files, notes, reminders, research, markets, code, apps, music.
+A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 51 tools — mail, files, notes, reminders, research, markets, code, apps, music.
 
 **Local on your Mac:** wake word, speech-to-text (Whisper), speech output (Piper / ElevenLabs / macOS `say`), files, notes, reminders.
 **Cloud:** only the *text* of your requests and tool results goes to Claude (or Groq) for planning. Your audio never leaves the Mac.
@@ -48,6 +48,8 @@ Mail tools go through the Mail app, and check every account you've added there �
 | "approve 3" / "deny 3" | Answers an approval a background task is waiting on |
 | "Open Chrome and search for cheap flights to Goa" / "search lofi music on YouTube" | Opens Chrome (or your default browser) on the results page |
 | "Send a WhatsApp to Amma saying I'll be late" | Finds Amma in Contacts, reads out and shows who and the exact words, sends only on a clear yes |
+| "How is the stock market?" / "Analyse the market" | Reads a year of real prices: the Nifty's trend, which big companies and sectors are rising or dropped, recent momentum. Says it in a few sentences and opens a chart page on screen |
+| "Which one should I invest in?" | Same analysis, plus two or three companies that are growing steadily, each with its reason and its risk, and the index-fund option. Read-only: it never buys or sells |
 | "Every morning at 8, tell me the news and the markets" | Saved as a scheduled message: at 8 Jarvis does it and tells you, on his own |
 | "What have you scheduled?" / "Stop scheduled message 2" | Lists or stops scheduled messages |
 
@@ -154,6 +156,7 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `WHISPER_BEAM` | `5` | How many guesses Whisper weighs per word: 5 catches more names and short words, 1 is a little faster |
 | `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. "Stop", "wait" or "hold on" always work. `0` turns it off (Enter still stops it) |
 | `BARGE_WAKE` | `1` | Saying the wake word while Jarvis talks always stops it and it listens for what you say next. `0` turns that off |
+| `OPEN_CHARTS` | `1` | Open market analysis charts on screen. `0` just saves them in `~/Assistant/charts` |
 | `MARKET` | auto | Which stock market "the market" means: `india` or `us`. Defaults to India when `DEFAULT_COUNTRY_CODE` is 91 |
 | `SINGLE_INSTANCE` | `1` | Starting Jarvis stops an older copy that is still running |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |

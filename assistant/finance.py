@@ -79,7 +79,8 @@ US_WATCH = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "AM
             "XOM", "LLY", "ORCL", "CRM", "INTC", "ADBE", "DIS", "BA", "PYPL", "UBER", "PLTR"]
 INDIA_WATCH = ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS", "SBIN.NS", "BHARTIARTL.NS", "ITC.NS",
                "LT.NS", "KOTAKBANK.NS", "AXISBANK.NS", "WIPRO.NS", "TMPV.NS", "ADANIENT.NS", "MARUTI.NS",
-               "SUNPHARMA.NS", "HCLTECH.NS", "BAJFINANCE.NS", "TATASTEEL.NS", "ETERNAL.NS"]
+               "SUNPHARMA.NS", "HCLTECH.NS", "BAJFINANCE.NS", "TATASTEEL.NS", "ETERNAL.NS",
+               "HINDUNILVR.NS", "NTPC.NS", "TITAN.NS", "ULTRACEMCO.NS"]
 # Tickers that changed: Tata Motors' passenger-car business trades as TMPV since the 2025 demerger, Zomato as ETERNAL.
 _RENAMED = {"TATAMOTORS.NS": "TMPV.NS", "TATAMOTORS.BO": "TMPV.BO", "TATAMOTORS": "TMPV.NS",
             "ZOMATO.NS": "ETERNAL.NS", "ZOMATO.BO": "ETERNAL.BO", "ZOMATO": "ETERNAL.NS"}
@@ -175,7 +176,7 @@ def _history(symbol: str, rng: str = "3mo", interval: str = "1d") -> dict:
     m = res.get("meta", {})
     return {"symbol": m.get("symbol", symbol), "name": m.get("shortName") or m.get("longName") or symbol,
             "currency": m.get("currency", ""), "price": m.get("regularMarketPrice") or closes[-1], "closes": closes,
-            "last_bar": pairs[-1][0], "time": m.get("regularMarketTime"), "offset": m.get("gmtoffset") or 0,
+            "stamps": [t for t, _ in pairs], "last_bar": pairs[-1][0], "time": m.get("regularMarketTime"), "offset": m.get("gmtoffset") or 0,
             "tz": m.get("timezone") or "", "period": (m.get("currentTradingPeriod") or {}).get("regular") or {}}
 
 
@@ -257,11 +258,9 @@ def stock_quote(symbols: str) -> str:
     return "\n".join(out) + f"\n{DISCLAIMER}"
 
 
-@tool("market_movers", "Which big companies are rising or falling most right now, plus the overall index for context "
-                       "(S&P 500/Nasdaq for US, Nifty 50/Sensex for India). market is 'us' or 'india'; leave it out for "
-                       "the user's own market. Use for 'how is the stock market today', 'which company is going up/high "
-                       "today' and for 'where should I invest' style questions "
-                       "- check this before naming individual companies, so the answer reflects the broader market too.",
+@tool("market_movers", "Quick list of which big companies are rising or falling most today or this month, plus the index. "
+                       "market is 'us' or 'india'; leave it out for the user's own market. For a real analysis, a chart, "
+                       "or 'where should I invest', use market_analysis instead.",
       {"market": {"type": "string", "enum": ["us", "india"]}, "period": {"type": "string", "enum": ["today", "month"]}})
 def market_movers(market: Optional[str] = None, period: str = "today") -> str:
     market = (market or _market()).lower()
@@ -294,11 +293,9 @@ def market_movers(market: Optional[str] = None, period: str = "today") -> str:
             + (f"; {missed} of them couldn't be read" if missed else "") + f".)\n{DISCLAIMER}")
 
 
-@tool("investment_scenario", "What an investment would have done: 'if I put 50000 in Tesla, what would it be now / over 1y'. "
-                             "Works for a company OR a whole market index ('S&P 500', 'Nifty 50', 'Sensex', 'Nasdaq') - "
-                             "use an index when the question is broad ('where should I invest') rather than about one company, "
-                             "so the answer is grounded in the market's actual long-term history, not a single stock's. "
-                             "Uses real price history. Gives value, gain/loss, worst drop and risk. Cannot predict the future.",
+@tool("investment_scenario", "What a specific investment would have done: 'if I put 50000 in Tesla, what would it be now / over 1y'. "
+                             "Works for a company OR an index ('Nifty 50', 'S&P 500'). Uses real price history. Gives value, "
+                             "gain/loss, worst drop and risk. Cannot predict the future. For 'which one should I invest in' use market_analysis.",
       {"amount": {"type": "number"}, "company": {"type": "string", "description": "ticker, company name, or index name"},
        "period": {"type": "string", "enum": ["1m", "3m", "6m", "1y", "5y"], "description": "default 1y"}}, ["amount", "company"])
 def investment_scenario(amount: float, company: str, period: str = "1y") -> str:

@@ -1002,5 +1002,6 @@ def list_pending_approvals() -> str:
 
 
 from . import finance  # noqa: E402,F401  (registers calculate, stock_quote, market_movers, investment_scenario, news_search)
+from . import analysis   # noqa: E402,F401  (registers market_analysis)
 from . import apps       # noqa: E402,F401  (registers browser_search, whatsapp_send)
 from . import scheduler  # noqa: E402,F401  (registers schedule_message, list_scheduled, cancel_scheduled)
