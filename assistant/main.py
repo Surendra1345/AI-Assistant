@@ -1,13 +1,14 @@
 """Entry point.  python -m assistant          (voice)
                 python -m assistant --text   (type instead of talk; good for testing)"""
 import argparse
+import signal
 import sys
 import threading
 import time
 
 from datetime import datetime, timedelta
 
-from . import config, finance, logging_config, macos, router, scheduler, store, tools  # noqa: F401 (finance registers its tools)
+from . import config, finance, lifecycle, logging_config, macos, router, scheduler, store, tools  # noqa: F401 (finance registers its tools)
 from .brain import Agent
 from .core import DISMISS, QUICK_APPROVAL, QUIT, STOP_WORDS, Jarvis, Request, run_scheduled  # noqa: F401 (re-exported)
 from .health import HealthCheck
@@ -15,7 +16,7 @@ from .safety import Approvals
 from .tasks import ProactiveMonitor, ReminderScheduler, TaskManager
 
 
-def build(voice=None):
+def build(voice=None, shutdown=None):
     store.query("SELECT 1")  # creates the database
     client = None
     if config.API_KEY:
@@ -41,7 +42,11 @@ def build(voice=None):
     # Scheduled messages ("every morning at 8, tell me the news"): run through the central brain as
     # background tasks, so anything risky they try is parked for "approve N", never done on its own.
     scheduler.ensure_morning_brief(config.MORNING_BRIEF_AT)
-    scheduler.JobScheduler(lambda job: run_scheduled(job, tools.SERVICES.tasks, notify)).start()
+    jobs = scheduler.JobScheduler(lambda job: run_scheduled(job, tools.SERVICES.tasks, notify))
+    jobs.start()
+    if shutdown is not None:
+        shutdown.add(jobs.stop, "scheduler")
+        shutdown.add(tools.SERVICES.tasks.shutdown, "background tasks")
     if config.PROACTIVE:
         ProactiveMonitor(notify).start()
     return Agent(client, persist=True), approvals
@@ -132,11 +137,22 @@ def main():
         return
     hc.report()
 
+    # Clean exit on Ctrl+C, `kill` and closing the Terminal window: the visualizer's port is released, speech
+    # stops and the process really ends, so starting again never needs pkill.
+    shutdown = lifecycle.Shutdown()
+    shutdown.install()
     voice = None
     request_queue = None
     if not args.text:
+        note = lifecycle.stop_previous()     # an older copy still running would hold the mic and the port
+        if note:
+            print(f"({note})")
+        lifecycle.write_pid()
+        shutdown.add(lifecycle.remove_pid, "pid file")
         from .voice import Voice
         voice = Voice()
+        if hasattr(voice, "close"):
+            shutdown.add(voice.close, "speech")
         remote_token = ""
         if config.REMOTE_ACCESS:
             import queue
@@ -150,7 +166,8 @@ def main():
             vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER, token=remote_token)
             vis.start()
             voice.visualizer = vis
-    agent, approvals = build(voice)
+            shutdown.add(vis.stop, "visualizer")
+    agent, approvals = build(voice, shutdown)
     approvals.interactive_confirm = voice.confirm if voice else text_confirm
     jarvis = Jarvis(agent, approvals)          # the central brain: every request below goes through it
     agent.on_first_tool = make_ack(voice)
@@ -240,9 +257,15 @@ def main():
                 time.sleep(delay)
     except (KeyboardInterrupt, EOFError):
         pass
-    if voice and voice.visualizer:
-        voice.visualizer.stop()
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second Ctrl+C mustn't cut the cleanup short
+    except (ValueError, OSError):
+        pass
+    shutdown.run()
     print("Bye.")
+    tasks = getattr(tools.SERVICES, "tasks", None)
+    if tasks is not None and getattr(tasks, "busy", lambda: False)():
+        lifecycle.exit_now(0)      # a background task is mid-request: don't let its thread keep Jarvis alive
     sys.exit(0)
 
 

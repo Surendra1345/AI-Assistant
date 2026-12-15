@@ -20,6 +20,7 @@ class TaskManager:
         self._notify = notify
         self._pool = ThreadPoolExecutor(max_workers=config.MAX_BG_WORKERS)
         self._cancels: dict[int, threading.Event] = {}
+        self._futures: list = []
         store.execute("UPDATE tasks SET status='interrupted', updated=? WHERE status IN ('queued','running')", (_now(),))
 
     def start(self, goal: str, announce: Optional[Callable[[str], None]] = None, prompt: Optional[str] = None) -> int:
@@ -28,8 +29,18 @@ class TaskManager:
         tid = store.execute("INSERT INTO tasks (goal, status, created, updated) VALUES (?,?,?,?)",
                             (goal, "queued", _now(), _now()))
         self._cancels[tid] = threading.Event()
-        self._pool.submit(self._run, tid, goal, announce, prompt)
+        self._futures = [f for f in self._futures if not f.done()] + [self._pool.submit(self._run, tid, goal, announce, prompt)]
         return tid
+
+    def shutdown(self):
+        """Jarvis is quitting: cancel queued and running tasks and don't wait for them."""
+        for ev in list(self._cancels.values()):
+            ev.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def busy(self) -> bool:
+        """True while a task is still running (its thread would keep the process alive at exit)."""
+        return any(not f.done() for f in self._futures)
 
     def cancel(self, tid: int) -> bool:
         ev = self._cancels.get(tid)
