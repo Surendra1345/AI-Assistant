@@ -76,6 +76,8 @@ Scheduled messages (`assistant/scheduler.py`) come in at their set time and run 
 - **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console shows warnings/errors by default, or everything with `--debug`; the file always has the full detail.
 - **Confidence-aware clarification**: Whisper's own confidence score comes along with every transcript. On merely imperfect but understandable speech, nothing changes. On genuinely very low confidence, the model is told to ask a short clarifying question with its best guess — the same judgment it already uses for garbled requests — rather than a hard-coded "did you mean that?" interrupting normal conversation.
 - **Conversation memory** (`assistant/chatlog.py`): every exchange is saved to `~/Assistant/assistant.db`, and the last 12 hours are loaded back when Jarvis starts, so a restart doesn't wipe the conversation. Each older day is kept as a one-line summary, and the last week of summaries is given to the model. Secrets are redacted before saving, and raw messages older than 30 days are deleted.
+- **Says why it ignored you**: when the mic picked up sound but nothing reached the brain, the terminal says why, for example `(ignored 'what's the time': Whisper wasn't sure enough ...)`, `(heard 'what's the time', but no 'hey jarvis' first)`, `(heard 1.4s of sound but couldn't make out words: ...)` or `(I can hear sound, but it's too quiet to count as speech ... add MIC_THRESHOLD=0.006 to .env)`. It no longer just prints "still listening" again.
+- **Clean stop and restart** (`assistant/lifecycle.py`): Ctrl+C, `kill` and closing the Terminal window all close the visualizer's port, stop speech and cancel background tasks before exiting. Starting Jarvis again stops an older copy that is still running (`SINGLE_INSTANCE=0` to turn that off), and if the port is still busy for another reason it uses the next free one, so you never need `pkill`.
 - **Privacy guard** (`assistant/guard.py`): blocks access to `~/.ssh`, `~/.aws`, Keychains, browser data; detects and redacts passwords, card numbers, API keys and similar secrets in anything read or returned.
 
 ## Visualizer (optional)
@@ -146,6 +148,10 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `REMOTE_ACCESS` | `0` | Reach the assistant from your phone over Wi-Fi at `/chat` - see "Using it from your phone" above |
 | `REMOTE_ACCESS_TOKEN` | empty | Token phone requests must send; blank = a random one is generated and printed each run |
 | `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |
+| `WHISPER_DEVICE` | `auto` | `auto` = CPU (reliable). `mps` = Apple GPU, which CTranslate2 calls experimental; Jarvis switches back to the CPU if it gives no words for clear speech |
+| `MIC_THRESHOLD` | empty | How loud a sound must be to count as you starting to talk; empty = automatic (just above the room's noise, at most `MIC_THRESHOLD_CAP`, 0.012). Lower it if Jarvis says your speech is too quiet |
+| `FOLLOWUP_MIN_CONFIDENCE` | `-1.1` | How sure Whisper must be to accept a follow-up without the wake word |
+| `SINGLE_INSTANCE` | `1` | Starting Jarvis stops an older copy that is still running |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
 | `MORNING_BRIEF_AT` | empty | e.g. `08:00`: a daily spoken brief (to-dos, news, markets); empty = off |

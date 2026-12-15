@@ -53,6 +53,14 @@ class Voice:
         self.follow_until = 0.0  # after a question from us: accept the answer without the wake word until then
         self.last_conf = 0.0     # Whisper's confidence in the last transcript (avg log-prob)
         self.visualizer = None   # optional Visualizer: fed mic/speech levels so the crystal ring reacts
+        # What the last record()/transcribe() saw, so a recording that was heard but thrown away can say why
+        # instead of the loop silently printing "still listening" again.
+        self.last_noise = 0.0        # room noise level measured before you spoke
+        self.last_threshold = 0.0    # level a sound had to pass to count as you starting to talk
+        self.last_miss = 0.0         # loudest sound in a recording that timed out with nobody speaking
+        self.last_drop = ""          # why transcribe() returned no words for audio that had sound in it
+        self._quiet_hint_at = 0.0
+        self._playing = None         # the afplay/say process speaking right now (stopped on shutdown)
 
     # ---- lazy loading keeps startup fast and memory low
     def _audio(self):
@@ -106,7 +114,9 @@ class Voice:
         if self._stt is None:
             from faster_whisper import WhisperModel
             self._stt = None
-            if config.WHISPER_DEVICE in ("auto", "mps"):  # newer CTranslate2 has an (experimental) Apple GPU backend
+            # Only on request: CTranslate2's Apple GPU backend is experimental, and when it misbehaves it
+            # gives back no words at all, which looked exactly like "it's listening but not hearing me".
+            if config.WHISPER_DEVICE == "mps":
                 try:
                     self._stt = WhisperModel(config.WHISPER_MODEL, device="mps", compute_type="float16")
                     self._stt_dev = "mps"
@@ -173,36 +183,71 @@ class Voice:
         silence_seconds = config.PAUSE_SECONDS if silence_seconds is None else silence_seconds
         sd = self._audio()
         block = 1600  # 100 ms
-        self.last_rms = 0.0
-        preroll, chunks, noise = deque(maxlen=5), [], []
-        started, quiet, t0, t_start = False, 0.0, time.time(), 0.0
+        self.last_rms, self.last_miss = 0.0, 0.0
+        preroll, chunks, levels = deque(maxlen=5), [], []
+        started, quiet, t0, t_start, n = False, 0.0, time.time(), 0.0, 0
+        threshold = self.speech_threshold(0.0, min_threshold)
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             while True:
                 data, _ = stream.read(block)
                 data = np.squeeze(data).copy()
                 rms = float(np.sqrt(np.mean(data ** 2)))
+                n += 1
                 self.last_rms = max(self.last_rms, rms)
                 if self.visualizer is not None:
                     self.visualizer.set_level(min(1.0, rms * 12))   # mic RMS is tiny; scale up for the ring
-                if len(noise) < 3:                       # first 0.3 s: measure room noise (audio is still kept)
-                    noise.append(rms)
-                # quietest block = true room noise; capped so normal speech is always detectable
-                threshold = min(max(0.03, min_threshold), max(min_threshold, 4 * min(noise)))
                 if not started:
                     if interruptible and self._listen_paused.is_set():
                         return np.zeros(0, dtype="float32")
                     preroll.append(data)
-                    if len(noise) >= 3 and rms > threshold:
+                    if n == 1:                           # the first block after opening the mic can carry a click
+                        continue
+                    # Room noise = the quieter blocks of the last 3 s, kept up to date while we wait. It used to be
+                    # measured once, from the first 0.3 s only: if you were already talking (or the mic clicked on)
+                    # the bar was set at your own voice, and with its 0.03 ceiling - three times the level of normal
+                    # speech on a MacBook mic - nothing you said after that counted, so it sat there "listening".
+                    levels = (levels + [rms])[-30:]
+                    if len(levels) < 3:                   # first 0.3 s: measure (the audio is still kept)
+                        continue
+                    self.last_noise = float(np.percentile(levels, 20))
+                    threshold = self.speech_threshold(self.last_noise, min_threshold)
+                    self.last_miss = max(self.last_miss, rms)
+                    if rms > threshold:
                         started, t_start = True, time.time()
                         chunks = list(preroll)
                     elif time.time() - t0 > first_word_timeout:
+                        self.last_threshold = threshold
                         return np.zeros(0, dtype="float32")
                     continue
                 chunks.append(data)
                 quiet = 0.0 if rms > threshold else quiet + 0.1
                 if quiet >= silence_seconds or time.time() - t_start > max_seconds:
                     break
+        self.last_threshold, self.last_miss = threshold, 0.0
         return np.concatenate(chunks)
+
+    @staticmethod
+    def speech_threshold(noise: float, min_threshold: float = 0.003) -> float:
+        """Level a 100 ms block must pass to count as the start of speech: a little above the room's noise,
+        but never above MIC_THRESHOLD_CAP, so ordinary speech always gets through. MIC_THRESHOLD overrides."""
+        if config.MIC_THRESHOLD > 0:
+            return config.MIC_THRESHOLD
+        return min(max(min_threshold, 3.0 * noise), max(min_threshold, config.MIC_THRESHOLD_CAP))
+
+    def _dropped(self, why: str):
+        """Say on screen (and in the log) that something was heard but not acted on, and why."""
+        print(f"  ({why})")
+        logging.getLogger("voice").info("dropped: %s", why)
+
+    def _hint_if_too_quiet(self):
+        """A recording timed out with nobody speaking. If there WAS sound, just under the bar, say so (now and
+        then, not every 10 s), so a quiet mic isn't mistaken for a deaf one."""
+        loud, bar, noise = self.last_miss, self.last_threshold, self.last_noise
+        if loud <= 0 or bar <= 0 or loud < 0.5 * bar or loud < 1.5 * noise or time.time() - self._quiet_hint_at < 20:
+            return
+        self._quiet_hint_at = time.time()
+        self._dropped(f"I can hear sound, but it's too quiet to count as speech: loudest {loud:.3f}, needs {bar:.3f}. "
+                      f"If you were talking, speak a little closer, or add MIC_THRESHOLD={max(0.003, loud * 0.7):.3f} to .env")
 
     @staticmethod
     def _reduce_noise(audio):
@@ -249,14 +294,50 @@ class Voice:
         except Exception:
             if getattr(self, "_stt_dev", "cpu") != "mps":
                 raise
-            from faster_whisper import WhisperModel  # GPU hiccup: fall back to cpu for good
-            self._stt, self._stt_dev = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8"), "cpu"
+            self._use_cpu("the Apple GPU backend raised an error")   # GPU hiccup: fall back to cpu for good
             segments = list(self._stt.transcribe(audio, **kw)[0])
-        # drop Whisper's classic hallucinations on silence/noise ("Thank you.", "Productivity. Productivity. ...")
-        good = [s for s in segments if s.no_speech_prob < 0.7 and s.avg_logprob > -1.4 and s.compression_ratio < 2.4]
+        good = self._keep(segments)
+        if not good and getattr(self, "_stt_dev", "cpu") == "mps" and peak >= 0.02:
+            # Clear sound, no words: the experimental GPU backend sometimes does this. Check on the CPU once;
+            # if the CPU hears words, use the CPU from now on.
+            cpu = self._cpu_model()
+            cpu_segments = list(cpu.transcribe(audio, **kw)[0])
+            if self._keep(cpu_segments):
+                self._use_cpu("it gave no words for clear speech")
+                segments, good = cpu_segments, self._keep(cpu_segments)
         self.last_conf = sum(s.avg_logprob for s in good) / len(good) if good else -9.0
         text = " ".join(s.text.strip() for s in good).strip()
+        self.last_drop = "" if text else self._why_no_words(segments)
         return text, self.last_conf
+
+    @staticmethod
+    def _keep(segments) -> list:
+        """Drop Whisper's classic hallucinations on silence/noise ("Thank you.", "Productivity. Productivity. ...")."""
+        return [s for s in segments if s.no_speech_prob < 0.7 and s.avg_logprob > -1.4 and s.compression_ratio < 2.4]
+
+    @staticmethod
+    def _why_no_words(segments) -> str:
+        if not segments:
+            return "Whisper found no words in it"
+        s = max(segments, key=lambda x: x.avg_logprob)
+        guess = " ".join(x.text.strip() for x in segments).strip()[:60]
+        if s.no_speech_prob >= 0.7:
+            why = "it sounded more like noise than speech"
+        elif s.avg_logprob <= -1.4:
+            why = f"Whisper was too unsure (confidence {s.avg_logprob:.2f})"
+        else:
+            why = "it looked like a Whisper glitch (the same words repeated)"
+        return f"{why}; its guess was {guess!r}" if guess else why
+
+    def _cpu_model(self):
+        if getattr(self, "_stt_cpu", None) is None:
+            from faster_whisper import WhisperModel
+            self._stt_cpu = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8")
+        return self._stt_cpu
+
+    def _use_cpu(self, why: str):
+        self._stt, self._stt_dev = self._cpu_model(), "cpu"
+        print(f"(Whisper on the Apple GPU: {why}, so I've switched it to the CPU. Remove WHISPER_DEVICE=mps from .env to start on the CPU.)")
 
     _FILLER = re.compile(r"^\W*(oh|ah|uh|um|hmm+|wow|huh|whoa|ugh|oops|god)\b", re.I)   # remarks, not requests ("Oh, my God.")
     _JUNK = re.compile(r"^\W*(thank you|thanks|thanks for watching|you|bye|okay|ok|yeah|yes|no|hmm+|uh+|um+|so|the|oh|ah|hi|hello)\W*$", re.I)
@@ -286,17 +367,28 @@ class Voice:
     _YES_NO = re.compile(r"^\W*(yes|yeah+|yep|yup|sure|please do|go ahead|do it|correct|that'?s right|"
                          r"no|nope|nah|cancel|don'?t|stop)\W*$", re.I)
 
-    def _plausible_followup(self, text: str) -> bool:
+    def _followup_reject_reason(self, text: str):
         """Mid-conversation we accept speech without a wake word, so be strict: clear, real, more than a filler
         word - except a one-word answer (a company name, a number, yes/no), which is exactly what a natural
-        follow-up often looks like and must not be rejected just for being short."""
-        if self.last_conf <= -0.8 or self._is_echo(text):
-            return False
+        follow-up often looks like and must not be rejected just for being short. None = accept it."""
+        if self._is_echo(text):
+            return "that was my own voice coming back through the speakers"
+        if self.last_conf <= config.FOLLOWUP_MIN_CONFIDENCE:
+            # was -0.8: ordinary short questions on a laptop mic often score -0.8 to -1.1 and were thrown away
+            # without a word, so the conversation looked open but nothing you said got through.
+            return (f"Whisper wasn't sure enough of it (confidence {self.last_conf:.2f}, needs "
+                    f"{config.FOLLOWUP_MIN_CONFIDENCE:.2f}). Say it again, or start with 'hey jarvis'")
         if self._YES_NO.match(text):
-            return True
+            return None
         words = text.split()
-        return (len(words) >= 1 and not self._JUNK.match(text)
-                and not (len(words) <= 4 and self._FILLER.match(text)))
+        if not words or self._JUNK.match(text):
+            return "just a filler word, not a request"
+        if len(words) <= 4 and self._FILLER.match(text):
+            return "sounded like a remark, not a request"
+        return None
+
+    def _plausible_followup(self, text: str) -> bool:
+        return self._followup_reject_reason(text) is None
 
     @staticmethod
     def after_wake(text: str):
@@ -351,35 +443,56 @@ class Voice:
                   if expecting_wake else "(still listening - just talk, no need for the wake word yet)")
             prompt = f"Hey {wake}. {wake}, what time is it?" if expecting_wake else None
             audio = self.record(max_seconds=config.MAX_REQUEST_SECONDS, silence_seconds=config.PAUSE_SECONDS, first_word_timeout=10, min_threshold=0.006)
+            if not len(audio):
+                self._hint_if_too_quiet()
+                continue
             text, conf = self.transcribe(audio, prompt=prompt)
             log = logging.getLogger("voice")
             log.debug(f"heard {repr(text)} (confidence {conf:.2f})")
-            if config.WAKE_DEBUG and (len(audio) or self.last_rms > 0.003):
+            if config.WAKE_DEBUG:
                 print(f"  [loudest {self.last_rms:.3f}, {len(audio)/16000:.1f}s recorded, recognised: {text!r}]")
-            if not text or self._is_echo(text):
+            if not text:
+                self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+                continue
+            if self._is_echo(text):
+                self._dropped(f"ignored {text!r}: that was my own voice coming back through the speakers")
                 continue
             if time.time() < self.ptt_until:              # Enter was pressed: take whatever was said
                 self.ptt_until = 0.0
                 rest = self.after_wake(text)
+                self.last_active = time.time()
                 return rest if rest else text
             if time.time() < self.follow_until or time.time() - self.last_active < self.followup_seconds():   # mid-conversation: no wake word needed
-                if self._plausible_followup(text):
+                why = self._followup_reject_reason(text)
+                if why is None:
                     self.last_active = time.time()
                     return text
                 if self.after_wake(text) is None:
+                    self._dropped(f"ignored {text!r}: {why}")
                     continue
             rest = self.after_wake(text)
             if rest is None:
-                if config.WAKE_DEBUG:
-                    print(f"  (heard: {text!r} - no wake word)")
+                self._dropped(f"heard {text!r}, but no '{config.WAKE_WORD.replace('_', ' ')}' first")
                 continue
+            self.last_active = time.time()       # the conversation is open from here: no wake word for follow-ups
             if rest.strip():
                 return rest                      # "hey jarvis what time is it" in one go
             print("(heard wake word, listening...)")
             subprocess.run(["afplay", "/System/Library/Sounds/Tink.aiff"]) if macos.IS_MAC else None
             time.sleep(0.25)
-            text, self.last_conf = self.transcribe(self.record())
+            audio = self.record()
+            text, self.last_conf = self.transcribe(audio)
+            if not text:
+                self._report_nothing(audio)
             return text
+
+    def _report_nothing(self, audio):
+        """After the wake word: say why nothing came through (silence, too quiet, or no words in the sound)."""
+        if len(audio):
+            self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+        else:
+            print(f"(didn't catch anything; loudest sound heard {self.last_rms:.4f}, needed {self.last_threshold:.4f}. "
+                  f"Speak right after the Tink. If this stays near 0, run: python -m assistant.micdiag)")
 
     def _listen_after_barge(self) -> str:
         """The user talked over the assistant: keep recording what they were saying (no wake word needed)."""
@@ -419,11 +532,17 @@ class Voice:
             left = max(self.follow_until, self.last_active + self.followup_seconds()) - time.time()
             audio = self.record(first_word_timeout=max(1.0, min(left, 10.0)), min_threshold=0.006)
             if not len(audio):
+                self._hint_if_too_quiet()
                 continue
             text, self.last_conf = self.transcribe(audio)
-            if text and self._plausible_followup(text):
+            if not text:
+                self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+                continue
+            why = self._followup_reject_reason(text)
+            if why is None:
                 self.last_active = time.time()
                 return text
+            self._dropped(f"ignored {text!r}: {why}")
         self.follow_until = 0.0
         return ""
 
@@ -446,9 +565,10 @@ class Voice:
         time.sleep(0.25)  # let the chime fade so the mic doesn't hear it
         audio = self.record()
         text, conf = self.transcribe(audio)
-        if not text:
-            print(f"(didn't catch anything; loudest sound heard {self.last_rms:.4f}. Speak right after the Tink. "
-                  f"If this stays near 0, run: python -m assistant.micdiag)")
+        if text:
+            self.last_active = time.time()       # conversation open: follow-ups need no wake word
+        else:
+            self._report_nothing(audio)
         return text
 
     def listen_now(self) -> str:
@@ -708,7 +828,11 @@ class Voice:
                         print(f"[say] {sentence}")
                         continue
                     st["k"] = 0                      # envelope index restarts with every sentence
-                    cut = self._wait(proc, stream, st, env)
+                    self._playing = proc
+                    try:
+                        cut = self._wait(proc, stream, st, env)
+                    finally:
+                        self._playing = None
                     if wav:
                         try:
                             os.remove(wav)
@@ -732,6 +856,17 @@ class Voice:
         if not self.barged and settle:
             time.sleep(0.8 if self.using_speakers() else 0.4)   # let the room's echo die down before listening again
         self.last_active = time.time()
+
+    def close(self):
+        """Shutdown: stop talking now (afplay/say are separate processes and would otherwise keep going)."""
+        self.stop_requested = True
+        proc = self._playing
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
 
     # Checked in this order on purpose: a refusal word anywhere in the reply wins, even if the
     # same reply also contains a word from _CONFIRM_YES ("no, don't do it" contains "do it";

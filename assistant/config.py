@@ -59,7 +59,15 @@ WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en") or None
 TTS_ENGINE = os.environ.get("TTS_ENGINE", "piper")
 PIPER_MODEL = os.environ.get("PIPER_MODEL", str(HOME / "voices" / "en_US-ryan-medium.onnx"))
 BARGE_IN = os.environ.get("BARGE_IN", "auto")             # talk over it to interrupt: auto = only with headphones (speakers make it hear itself), 1 = always, 0 = never
-WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")  # auto = Apple GPU (mps) if it works, else cpu
+# Where Whisper runs. "auto" = the CPU (int8): reliable and fast enough on Apple Silicon. "mps" = the Apple GPU,
+# which CTranslate2 itself calls experimental; if it ever gives no words for clear speech, Jarvis switches to the CPU.
+WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
+# How loud a sound must be (0-1 RMS) to count as you starting to talk. Empty = automatic: a little above the
+# room's own noise, never above MIC_THRESHOLD_CAP. Lower it (e.g. 0.005) if it says it can hear you but too quietly.
+MIC_THRESHOLD = float(os.environ.get("MIC_THRESHOLD", "") or 0)
+MIC_THRESHOLD_CAP = float(os.environ.get("MIC_THRESHOLD_CAP", "0.012"))   # speech on a MacBook mic is usually 0.01-0.05
+# Mid-conversation (no wake word) Whisper must be at least this confident (avg log-prob; 0 = certain).
+FOLLOWUP_MIN_CONFIDENCE = float(os.environ.get("FOLLOWUP_MIN_CONFIDENCE", "-1.1"))
 # ElevenLabs voice (cloud, natural). Needs a key from elevenlabs.io in .env. Falls back to the macOS voice on any problem.
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "9375G6zswFk7v9bKTVQF")   # "Vikram", Indian English
@@ -106,6 +114,9 @@ PAUSE_SECONDS = float(os.environ.get("PAUSE_SECONDS", "1.6"))    # raise to 2+ i
 
 SHOW_VISUALIZER = os.environ.get("SHOW_VISUALIZER", "1") == "1"  # crystal-ring page (HTML/CSS/JS) that pulses with voice
 VISUALIZER_PORT = int(os.environ.get("VISUALIZER_PORT", "8765"))
+# Starting Jarvis again stops an older copy of it that is still running (it would hold the mic, the
+# visualizer port and answer you twice). 0 = leave it alone.
+SINGLE_INSTANCE = os.environ.get("SINGLE_INSTANCE", "1") == "1"
 
 # Off by default: turning this on binds the web server to every network interface (not just this Mac),
 # so your phone can reach http://<this-Mac's-LAN-IP>:8765/chat on the same Wi-Fi and talk to the same
