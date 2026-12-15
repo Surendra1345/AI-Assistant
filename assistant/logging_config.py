@@ -11,11 +11,13 @@ LOG_PATH = config.HOME / "assistant.log"
 _LOG_LINE = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+ \[(?P<level>\w+)\] (?P<name>[\w.]+): (?P<msg>.*)$")
 
 
-def setup():
-    """Configure logging to file and console."""
+def setup(debug: bool = False):
+    """Configure logging to file and console. debug=True (the --debug flag) also prints INFO/DEBUG
+    lines to the console with the module name, instead of only warnings/errors - everything still
+    goes to the file either way, so --debug only changes what you see live, not what's recorded."""
     logger = logging.getLogger()
     logger.setLevel(logging.DEBUG)
-    
+
     # File handler: everything
     try:
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -27,13 +29,17 @@ def setup():
         logger.addHandler(fh)
     except Exception as e:
         print(f"Warning: could not set up log file: {e}")
-    
-    # Console: warnings and errors only
+
+    # Console: warnings and errors only, unless --debug asked for everything
     ch = logging.StreamHandler(sys.stderr)
-    ch.setLevel(logging.WARNING)
-    ch.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+    if debug:
+        ch.setLevel(logging.DEBUG)
+        ch.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
+    else:
+        ch.setLevel(logging.WARNING)
+        ch.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
     logger.addHandler(ch)
-    
+
     return logger
 
 

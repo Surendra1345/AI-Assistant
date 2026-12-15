@@ -9,6 +9,19 @@ const form = document.getElementById("bar");
 const input = document.getElementById("text");
 const micBtn = document.getElementById("mic");
 
+// The token comes from the link Jarvis prints on the Mac (?token=...), and is remembered per
+// browser so reopening the page later doesn't need the link again. Without it every request is
+// rejected by the server - this page has no other way to prove it's really you.
+const urlToken = new URLSearchParams(location.search).get("token");
+if (urlToken) {
+  try { localStorage.setItem("jarvisToken", urlToken); } catch (err) { /* private browsing, etc. */ }
+}
+let authToken = "";
+try { authToken = urlToken || localStorage.getItem("jarvisToken") || ""; } catch (err) { authToken = urlToken || ""; }
+if (!authToken) {
+  addMsg("No access token in this link. Open the exact link Jarvis printed on the Mac when remote access started.", "bot");
+}
+
 function addMsg(text, who, pending) {
   const el = document.createElement("div");
   el.className = `msg ${who}` + (pending ? " pending" : "");
@@ -27,9 +40,19 @@ async function send(text) {
   try {
     const r = await fetch("/api/message", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Jarvis-Token": authToken },
       body: JSON.stringify({ text }),
     });
+    if (r.status === 401) {
+      placeholder.remove();
+      addMsg("Rejected: missing or wrong token. Reopen the link Jarvis printed on the Mac.", "bot");
+      return;
+    }
+    if (r.status === 429) {
+      placeholder.remove();
+      addMsg("Too many requests - wait a moment and try again.", "bot");
+      return;
+    }
     const data = await r.json();
     placeholder.remove();
     const reply = data.reply || data.error || "(no reply)";

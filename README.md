@@ -14,7 +14,9 @@ A private, voice-driven personal assistant for your Mac, in the spirit of Tony S
 4. Test by typing first: `source .venv/bin/activate && python -m assistant --text`
 5. Then voice: `python -m assistant`. Allow Microphone access when macOS asks, and Mail/Automation access the first time it checks email.
 
-On startup it runs a health check (microphone, API key, Mail permission, Whisper model, Ollama) and tells you exactly what to fix if something's missing, instead of failing silently later.
+On startup it runs a quick health check (microphone, API key, Mail permission, Whisper model, Ollama) and tells you exactly what to fix if something's missing, instead of failing silently later. `--text` mode skips the microphone/Whisper checks, since it never uses either.
+
+For a deeper check that actually calls each configured model and starts the phone server for a moment (useful after changing `.env`, or if something's not working and you're not sure what), run `python -m assistant --health-check` - it runs the normal checks plus those, prints everything it found, and exits without starting the assistant. Add `--debug` to any run (including `--health-check`) to also print INFO/DEBUG log lines to the console instead of only warnings and errors; everything is written to the log file either way.
 
 ### Using Gmail
 
@@ -49,8 +51,11 @@ Mid-conversation, you don't need to repeat the wake word for follow-ups ("and br
 
 ## Reliability features
 
-- **Startup health check** (`assistant/health.py`): checks the microphone, API keys, Mail permission, Whisper model, and Ollama before the voice loop starts, with actionable fixes for anything missing.
-- **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console only shows warnings/errors; the file has the full detail.
+- **Startup health check** (`assistant/health.py`): checks the microphone (by actually opening a short input stream, not just listing devices - that's what macOS's permission gate is really on), API keys, Mail permission, Whisper model, and Ollama before the voice loop starts, with actionable fixes for anything missing. `--text` mode skips the microphone/Whisper checks. `--health-check` runs a deeper pass (live model calls, the phone server) and exits - see "Install" above.
+- **One shared conversation history across models**: Claude and Groq/Ollama used to keep two separate histories, so a later turn landing on a different brain than an earlier one had no memory of it. Now there's one canonical history both rebuild their native message format from each turn, so a model switch (same-turn fallback, or just a later turn using a different brain) never starts from a blank slate. One accepted trade-off: a brain can't see the literal tool calls a *different* brain made earlier, only the plain-text gist.
+- **Retries with backoff**: every external call (models, Whisper, Mail, market data, page fetches) has a timeout; the ones prone to transient failures (model calls, market data, page fetches) retry with exponential backoff before giving up with a clear error - never a silent hang or a bare `except`.
+- **One microphone owner at a time**: with `REMOTE_ACCESS` on, a background thread listens continuously for voice input; it and the assistant's own barge-in detection (while it's talking) now share a lock so they can never both have the microphone open at once.
+- **Error logging** (`assistant/logging_config.py`): every request, tool call, and failure is logged to `~/Assistant/assistant.log` for after-the-fact diagnosis. Console shows warnings/errors by default, or everything with `--debug`; the file always has the full detail.
 - **Confidence-aware clarification**: Whisper's own confidence score comes along with every transcript. On merely imperfect but understandable speech, nothing changes. On genuinely very low confidence, the model is told to ask a short clarifying question with its best guess — the same judgment it already uses for garbled requests — rather than a hard-coded "did you mean that?" interrupting normal conversation.
 - **Privacy guard** (`assistant/guard.py`): blocks access to `~/.ssh`, `~/.aws`, Keychains, browser data; detects and redacts passwords, card numbers, API keys and similar secrets in anything read or returned.
 
@@ -60,12 +65,16 @@ A small browser page shows a glowing crystal-sphere that reacts live to your voi
 
 ## Using it from your phone (optional)
 
-Set `REMOTE_ACCESS=1` in `.env` and the same assistant - same conversation, same tools, same approval prompts - becomes reachable from any phone on the same Wi-Fi, via a simple text chat page at `http://<this-Mac's-LAN-IP>:8765/chat` (the exact address is printed when the assistant starts). Works from any phone's browser, Android included.
+Set `REMOTE_ACCESS=1` in `.env` and the same assistant - same conversation, same tools - becomes reachable from any phone on the same Wi-Fi, via a simple text chat page. When it starts, it prints the exact link to open, e.g. `http://192.168.1.23:8765/chat?token=AbC123...` - open that exact link on your phone (same Wi-Fi). Works from any phone's browser, Android included.
 
+- **Every request needs the token** in that link. Set your own with `REMOTE_ACCESS_TOKEN` in `.env`, or leave it blank and a new random one is generated and printed each time the assistant starts. Requests without the right token get a 401 and are never handed to the model.
+- **Requests are only accepted from your own network** (RFC1918/loopback addresses) - a request that looks like it came from the public internet (e.g. this got port-forwarded by mistake) is refused outright, token or not.
+- **Requests are rate-limited** per phone (`REMOTE_ACCESS_RATE_LIMIT`, default 30/minute) so a stuck page or a stranger who somehow got the link can't hammer the assistant.
+- **Approvals are voice/local-input only.** Even with the right token, typing "approve 3" from the phone chat page is refused - a pending risky action can only be approved by your own voice or by typing directly on the Mac, never over the phone connection.
 - Voice input on the page uses the *browser's own* speech recognition (not routed through the Mac's Whisper) - note this needs a "secure context" (https, or localhost), so it will likely be unavailable over a plain `http://<lan-ip>` page; text input always works regardless.
 - A reply to a phone message is sent back to the phone and is **not** also spoken aloud on the Mac.
-- There's no login and no encryption - this is meant for your own home Wi-Fi, not for exposing to the internet (don't port-forward this).
-- Off by default. When on, the web server binds to every network interface instead of just this machine, which is the only behavior change - everything else (voice, visualizer) works exactly as before.
+- There's still no encryption (plain http) - this is meant for your own home Wi-Fi, not for exposing to the internet (don't port-forward this).
+- Off by default. When on, the web server binds to every network interface instead of just this machine - everything else (voice, visualizer) works exactly as before.
 
 ## Running it as its own app (so macOS asks permission as "Jarvis", not your terminal/editor)
 
@@ -82,11 +91,24 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 ## Safety model
 
 - **Risky actions always ask first**: sending email, running code, moving files. Foreground: spoken/typed yes-no. Background: a notification, then "approve N" / "deny N".
+- **The yes/no parser checks refusals first.** "No, don't do it" and "not sure" are refusals, not approvals - a refusal word anywhere in your reply wins, even if the same reply also contains a word that would otherwise read as a yes. Only a clear, unambiguous "yes" with no refusal word counts as approval; anything else (silence, "maybe", a mishearing) is treated as no.
+- **Only you can approve.** There is no tool the model can call to approve or deny a pending action - "approve N"/"deny N" is matched directly against your own raw voice/typed input by a fast-path check *before* the model ever runs, so content the model reads (an email, a web page) can never talk it into approving its own action.
 - File moves never delete and can be undone. Drafting is preferred over sending.
 - It can't read `~/.ssh`, `~/.aws`, `~/.gnupg`, or Keychains, and only writes inside `~/Assistant/workspace`.
 - Web pages and emails are treated as untrusted data; the model is told never to follow instructions found in them, and the approval prompt is the backstop.
+- **Every risky action is logged** (`~/Assistant/assistant.log`): what was asked, whether it was approved/denied/auto-approved, and - once it ran - the result or the error.
 - Honest limit: approved code runs as *you* (it isn't sandboxed). Read what it shows you before saying yes.
 - Set `AUTO_APPROVE_TOOLS` in `.env` only for tools you fully trust.
+
+## Running the tests
+
+```bash
+source .venv/bin/activate
+pytest                 # everything: confirmation parsing, phone auth, model fallback, tool safety, voice logic, etc.
+pytest tests/test_confirm.py -v     # one file, verbose
+```
+
+Tests mock the microphone, model APIs, and AppleScript calls, so the full suite runs on any machine - a Mac is only needed for the real assistant, not for `pytest`.
 
 ## Where things live
 
@@ -102,6 +124,8 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 | `BRAIN_ORDER` | `claude,groq,ollama` | Fallback order if one is rate-limited or unavailable |
 | `SHOW_VISUALIZER` | `1` | Crystal-sphere browser visualizer on/off |
 | `REMOTE_ACCESS` | `0` | Reach the assistant from your phone over Wi-Fi at `/chat` - see "Using it from your phone" above |
+| `REMOTE_ACCESS_TOKEN` | empty | Token phone requests must send; blank = a random one is generated and printed each run |
+| `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
 | `TTS_ENGINE` | `piper` | `piper` (offline), `say` (macOS built-in voices), or `elevenlabs` (most natural, needs an API key) |

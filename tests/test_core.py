@@ -89,6 +89,29 @@ def test_run_code_needs_approval_and_runs(services):
     assert "did not approve" in tools.execute_tool("run_code", {"language": "python", "code": "print('no')"})
 
 
+def test_risky_actions_are_logged_with_request_and_result(services, caplog):
+    """Every risky action must leave a record of what was asked, whether it was approved, and what
+    happened - not just exist silently unless something goes wrong."""
+    import logging
+    with caplog.at_level(logging.INFO, logger="safety"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('logged')"})
+    approval_logs = [r.message for r in caplog.records if r.name == "safety"]
+    assert any("approved (foreground)" in m and "run_code" in m for m in approval_logs)
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="tools"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('logged')"})
+    tool_logs = [r.message for r in caplog.records if r.name == "tools"]
+    assert any("risky action done" in m and "run_code" in m and "logged" in m for m in tool_logs)
+
+    caplog.clear()
+    services.interactive_confirm = lambda d: False
+    with caplog.at_level(logging.INFO, logger="safety"):
+        tools.execute_tool("run_code", {"language": "python", "code": "print('denied')"})
+    denial_logs = [r.message for r in caplog.records if r.name == "safety"]
+    assert any("denied (foreground)" in m for m in denial_logs)
+
+
 def test_blocked_and_workspace_paths():
     assert tools.execute_tool("read_file", {"path": "~/.ssh/id_rsa"}).startswith("ERROR")
     assert tools.execute_tool("write_file", {"path": "../escape.txt", "content": "x"}).startswith("ERROR")
@@ -138,6 +161,16 @@ def test_background_agents_cannot_spawn_tasks():
     assert "start_background_task" in {s["name"] for s in tools.schemas()}
 
 
+def test_model_can_never_self_approve(services):
+    """There is no "resolve_approval" tool at all: approving/denying a pending action is only
+    reachable through the QUICK_APPROVAL regex fast-path in main.handle(), matched against the
+    user's own raw input before the model runs - never through a tool call the model (possibly
+    steered by untrusted content it read) could make on its own."""
+    assert "resolve_approval" not in {s["name"] for s in tools.schemas()}
+    assert "resolve_approval" not in {s["name"] for s in tools.schemas(background=True)}
+    assert tools.execute_tool("resolve_approval", {"approval_id": 1, "approve": True}) == "ERROR: unknown tool resolve_approval"
+
+
 def test_reminder_fires_once():
     tools.execute_tool("add_todo", {"title": "stand up", "due": "2000-01-01T00:00"})
     s = ReminderScheduler(lambda t, m: notes_sent.append((t, m)))
@@ -161,3 +194,67 @@ def test_cancel_stops_agent():
     ev = threading.Event()
     ev.set()
     assert Agent(FakeClient([]), 1, ev).run("x") == "Cancelled."
+
+
+# ------------------------------------------------------------ retry/backoff on external HTTP calls
+class _FakeResp:
+    def __init__(self, status_code, text="", json_body=None):
+        self.status_code, self.text = status_code, text
+        self._json = json_body if json_body is not None else {}
+        self.request = NS()
+
+    def json(self):
+        return self._json
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            raise httpx.HTTPStatusError(str(self.status_code), request=self.request, response=self)
+
+
+def test_retry_succeeds_after_a_transient_server_error(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(time.time())
+        return _FakeResp(503) if len(calls) < 3 else _FakeResp(200, json_body={"ok": True})
+    monkeypatch.setattr(httpx, "get", fake_get)
+    r = tools.http_get_with_retry("http://example.com", base_delay=0.01)
+    assert r.json() == {"ok": True} and len(calls) == 3
+
+
+def test_retry_gives_up_and_raises_the_last_error(monkeypatch):
+    import httpx
+
+    def fake_get(url, **kw):
+        return _FakeResp(503)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.HTTPStatusError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+
+
+def test_non_transient_error_is_not_retried(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(1)
+        return _FakeResp(404)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.HTTPStatusError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+    assert len(calls) == 1   # a 404 means "wrong URL", not "try again" - retrying would waste time for the same answer
+
+
+def test_connection_errors_are_retried_then_raised(monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(1)
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(httpx.ConnectError):
+        tools.http_get_with_retry("http://example.com", attempts=3, base_delay=0.01)
+    assert len(calls) == 3

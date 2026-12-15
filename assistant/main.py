@@ -69,9 +69,13 @@ def make_ack(voice):
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
 
-def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.0) -> str:
+def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.0, from_phone: bool = False) -> str:
     m = QUICK_APPROVAL.match(text)  # fast path so approvals never wait on the model
     if m:
+        if from_phone:
+            # Approvals are voice/local-input only: a phone on the same Wi-Fi (even with a valid
+            # token) must not be able to approve a risky action by typing "approve 3".
+            return "Approvals can only be given by voice or by typing directly on the Mac, not over the phone connection."
         ok = approvals.resolve(int(m.group(2)), m.group(1).lower() == "approve")
         return "Done." if ok else "There's no pending approval with that number."
     if STOP_WORDS.match(text):  # "stop", "never mind"...: just stay quiet
@@ -117,29 +121,45 @@ def greet(voice=None):
 
 
 def main():
-    # Set up logging and health checks first
-    logger = logging_config.setup()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--text", action="store_true", help="type instead of speaking")
+    ap.add_argument("--debug", action="store_true", help="verbose logging to the console (everything still goes to the log file either way)")
+    ap.add_argument("--health-check", action="store_true",
+                     help="run full diagnostics (mic, models, mail, phone server) and exit, instead of starting the assistant")
+    args = ap.parse_args()
+
+    # Health checks need to know which mode we're in before they run, so --text never requires a
+    # working mic/Whisper model just to start (it was unconditionally checking both beforehand).
+    logger = logging_config.setup(debug=args.debug)
     hc = HealthCheck()
-    if not hc.check_all():
+    if args.health_check:
+        hc.check_all(voice_mode=True)
+        hc.ok = True   # report() would sys.exit(1) on a real failure; --health-check should finish and show everything
+        print("\n(Running deeper checks: live model calls, phone server. This can take a few seconds.)")
+        hc.check_deep()
+        hc.report()
+        sys.exit(0 if not hc.issues else 1)
+    if not hc.check_all(voice_mode=not args.text):
         hc.report()
         return
     hc.report()
-    
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--text", action="store_true", help="type instead of speaking")
-    args = ap.parse_args()
 
     voice = None
     request_queue = None
     if not args.text:
         from .voice import Voice
         voice = Voice()
+        remote_token = ""
         if config.REMOTE_ACCESS:
             import queue
+            import secrets
             request_queue = queue.Queue()
+            # Phone access has no password otherwise: anyone on the Wi-Fi could reach /api/message.
+            # Always require a token - the user's own from .env, or a fresh one printed each run.
+            remote_token = config.REMOTE_ACCESS_TOKEN or secrets.token_urlsafe(16)
         if config.SHOW_VISUALIZER or config.REMOTE_ACCESS:
             from .webserver import WebVisualizer
-            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER)
+            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER, token=remote_token)
             vis.start()
             voice.visualizer = vis
     agent, approvals = build(voice)
@@ -181,6 +201,7 @@ def main():
 
     try:
         while True:
+            respond = None   # reset every loop so a failure before this is (re)assigned is never mistaken for a phone request
             try:
                 if request_queue is not None:
                     text, conf, respond = request_queue.get()
@@ -195,7 +216,7 @@ def main():
                     print(f"You: {text}")
                 if respond is None and re.fullmatch(r"\W*(quit|exit|goodbye|stop listening)\W*", text, re.I):
                     break
-                reply = handle(agent, approvals, text, conf)
+                reply = handle(agent, approvals, text, conf, from_phone=respond is not None)
                 failures = 0
                 if not reply:
                     continue
@@ -214,6 +235,14 @@ def main():
                 failures += 1
                 delay = min(2 * failures, 15)
                 print(f"(hiccup: {type(e).__name__}: {str(e)[:120]}. Retrying in {delay}s...)")
+                if respond is not None:
+                    # A phone request was mid-flight when this broke: its HTTP call is blocked on
+                    # result.get(timeout=90) in webserver.py. Without this it would just hang for
+                    # the full 90s instead of getting a clear answer right away.
+                    try:
+                        respond(f"Jarvis hit an error handling that ({type(e).__name__}: {str(e)[:150]}). Please try again.")
+                    except Exception:
+                        pass   # the phone's request may have already timed out on its own; nothing more we can do
                 time.sleep(delay)
     except (KeyboardInterrupt, EOFError):
         pass

@@ -10,13 +10,17 @@ class HealthCheck:
         self.ok = True
         self.issues = []
 
-    def check_all(self) -> bool:
-        """Run all checks. Return True if all passed."""
-        self._check_microphone()
+    def check_all(self, voice_mode: bool = True) -> bool:
+        """Run all checks. voice_mode=False (--text) skips the microphone and Whisper checks,
+        since text mode never touches either - it used to run them unconditionally, which meant
+        typing `--text` still required a working mic and model and quit if either was missing.
+        Return True if all passed."""
+        if voice_mode:
+            self._check_microphone()
+            self._check_whisper_model()
         self._check_api_key()
         if macos.IS_MAC:
             self._check_mail_permission()
-        self._check_whisper_model()
         self._check_ollama() if config.BRAIN_ORDER and "ollama" in config.BRAIN_ORDER else None
         return self.ok
 
@@ -35,7 +39,11 @@ class HealthCheck:
             sys.exit(1)
 
     def _check_microphone(self):
-        """Microphone permission and device availability."""
+        """Microphone permission and device availability. Enumerating devices with
+        sd.query_devices() never needs the macOS microphone (TCC) permission - only actually
+        opening an input stream does - so this used to report "ready" even when permission was
+        denied, and recording would only fail later, mid-request. Actually open a short stream here
+        so a denial surfaces now, with a fix, not mid-conversation."""
         try:
             import sounddevice as sd
             sd._terminate()
@@ -45,12 +53,16 @@ class HealthCheck:
                 self.issues.append("❌ Microphone: no input devices found")
                 self.ok = False
                 return
-            print(f"✓ Microphone: {devs[0][1]} ready")
+            with sd.InputStream(samplerate=16000, channels=1, dtype="float32"):
+                sd.sleep(150)   # briefly actually record - this is what the permission gate is on
+            print(f"✓ Microphone: {devs[0][1]} ready (permission confirmed)")
         except Exception as e:
-            if "permission" in str(e).lower() or "access" in str(e).lower():
+            msg = str(e).lower()
+            if any(w in msg for w in ("permission", "access", "denied", "-50", "unanticipated host error")):
                 self.issues.append(
-                    "❌ Microphone: permission denied. "
-                    "Open System Settings > Privacy & Security > Microphone and turn on Terminal."
+                    "❌ Microphone: permission denied (or blocked by macOS). "
+                    "Open System Settings > Privacy & Security > Microphone, turn on Terminal (or Jarvis.app "
+                    "if you built it with setup.py), then restart the assistant."
                 )
                 self.ok = False
             else:
@@ -66,7 +78,19 @@ class HealthCheck:
             self.issues.append("⚠ No ANTHROPIC_API_KEY or GROQ_API_KEY. Using local Ollama only.")
 
     def _check_mail_permission(self):
-        """Mail automation permission."""
+        """Mail automation permission. Asking Mail its name via AppleScript launches Mail.app if it
+        isn't already running - that's a real side effect of the Apple Event, not a bug in how we
+        ask. So only actually probe Mail if it's already open; otherwise skip the probe (we'll find
+        out the real answer the first time a mail tool is used) rather than launching Mail on every
+        single startup just to run a health check."""
+        try:
+            running = macos.osascript('tell application "System Events" to (name of processes) contains "Mail"')
+        except RuntimeError as e:
+            self.issues.append(f"⚠ Mail: {e}")
+            return
+        if running.strip().lower() != "true":
+            print("✓ Mail permission: Mail isn't running, so not launching it just to check - will verify on first real use.")
+            return
         try:
             macos.osascript('tell application "Mail" to return name')
             print("✓ Mail permission: OK")
@@ -103,3 +127,58 @@ class HealthCheck:
                 self.issues.append(f"⚠ Ollama: not reachable at {config.OLLAMA_URL}")
         except Exception:
             self.issues.append(f"⚠ Ollama: not reachable at {config.OLLAMA_URL}")
+
+    # ---------------------------------------------------------------- deep checks (--health-check only)
+    # check_all() above runs on every startup and deliberately stays cheap (no live model calls, no
+    # network round-trip beyond Ollama's). These make a real call to each configured model and spin
+    # up the phone server for a moment - too slow/costly to run on every launch, so they're only run
+    # when the user explicitly asks with `python -m assistant --health-check`.
+
+    def check_deep(self):
+        """Live-test whichever model backends are configured, and the phone/visualizer server."""
+        self._check_claude_live()
+        self._check_groq_live()
+        self._check_phone_server()
+
+    def _check_claude_live(self):
+        if not config.API_KEY:
+            print("✓ Anthropic: skipped (no ANTHROPIC_API_KEY set)")
+            return
+        try:
+            import anthropic
+            client = anthropic.Anthropic(api_key=config.API_KEY)
+            client.messages.create(model=config.MODEL, max_tokens=1, messages=[{"role": "user", "content": "hi"}])
+            print(f"✓ Anthropic: reachable ({config.MODEL})")
+        except Exception as e:
+            self.issues.append(f"⚠ Anthropic: {type(e).__name__}: {str(e)[:200]}")
+
+    def _check_groq_live(self):
+        if not config.GROQ_API_KEY:
+            print("✓ Groq: skipped (no GROQ_API_KEY set)")
+            return
+        try:
+            import httpx
+            r = httpx.post(f"{config.GROQ_URL}/chat/completions",
+                            json={"model": config.GROQ_MODEL, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]},
+                            headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"}, timeout=15)
+            if r.status_code < 400:
+                print(f"✓ Groq: reachable ({config.GROQ_MODEL})")
+            else:
+                self.issues.append(f"⚠ Groq: HTTP {r.status_code}: {r.text[:200]}")
+        except Exception as e:
+            self.issues.append(f"⚠ Groq: {type(e).__name__}: {str(e)[:200]}")
+
+    def _check_phone_server(self):
+        """Actually starts the same server class main.py uses (on an ephemeral port, briefly) rather
+        than just checking config - this is what "the phone server" being reachable really means."""
+        try:
+            from .webserver import WebVisualizer
+            vis = WebVisualizer(port=0, open_browser=False, request_queue=None)
+            vis.start()
+            if vis._ok:
+                print(f"✓ Phone server: starts OK (REMOTE_ACCESS is {'on' if config.REMOTE_ACCESS else 'off'})")
+            else:
+                self.issues.append("⚠ Phone server: failed to start (see the warning above)")
+            vis.stop()
+        except Exception as e:
+            self.issues.append(f"⚠ Phone server: {type(e).__name__}: {str(e)[:200]}")

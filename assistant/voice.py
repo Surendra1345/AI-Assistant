@@ -24,6 +24,13 @@ class Voice:
         self._stt = None
         self._wake = None
         self._speak_lock = threading.Lock()
+        # Only one thing may actually have the microphone open at a time. With REMOTE_ACCESS on,
+        # a background thread keeps calling record()/wait_for_wake() independently of the main
+        # thread's speak() (whose barge-in detection also opens an input stream) - without this,
+        # both could open a stream on the same device at once. record()/wait_for_wake() wait for
+        # it (they must capture what you said); speak()'s barge-in listening skips itself for that
+        # utterance rather than block your assistant's own reply on someone else's recording.
+        self._mic_lock = threading.Lock()
         self._sd = None
         self.last_rms = 0.0
         self.last_active = 0.0   # when we last spoke/heard a command: follow-ups need no wake word
@@ -132,7 +139,7 @@ class Voice:
         model = self._load_wake()
         sd = self._audio()
         print(f"Listening for '{config.WAKE_WORD.replace('_', ' ')}'...")
-        with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
+        with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
             peaks, last_hint = [], 0.0
             while True:
                 data, _ = stream.read(1280)
@@ -161,7 +168,7 @@ class Voice:
         self.last_rms = 0.0
         preroll, chunks, noise = deque(maxlen=5), [], []
         started, quiet, t0, t_start = False, 0.0, time.time(), 0.0
-        with sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
+        with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             while True:
                 data, _ = stream.read(block)
                 data = np.squeeze(data).copy()
@@ -620,13 +627,21 @@ class Voice:
             self.speaking, self.stop_requested = True, False
             self.speaking_text = clean
             stream = None
+            mic_locked = False
             if barge and self.barge_enabled() and threading.current_thread() is threading.main_thread():
-                try:
-                    stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
-                                                       device=self.input_device())
-                    stream.start()
-                except Exception:
-                    stream = None
+                # Non-blocking: if something else (e.g. the phone-triggered background listener)
+                # currently owns the mic, just speak without barge-in for this utterance rather
+                # than stall the reply waiting for it to finish.
+                if self._mic_lock.acquire(blocking=False):
+                    mic_locked = True
+                    try:
+                        stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
+                                                           device=self.input_device())
+                        stream.start()
+                    except Exception:
+                        stream = None
+                        self._mic_lock.release()
+                        mic_locked = False
             st = {"buf": [], "t": 0.0, "base": 0.0, "hot": 0, "k": 0, "gains": []}
             sentences = self._sentences(clean)
             pool = ThreadPoolExecutor(1)
@@ -660,6 +675,8 @@ class Voice:
                 if stream is not None:
                     stream.stop()
                     stream.close()
+                if mic_locked:
+                    self._mic_lock.release()
         self.last_spoken, self.spoke_end, self.speaking_text, self.speaking = clean, time.time(), "", False
         self.follow_until = time.time() + 15 if clean.rstrip().endswith("?") and barge else 0.0   # asked something: no wake word needed to answer
         if self.visualizer is not None:
@@ -669,8 +686,17 @@ class Voice:
             time.sleep(0.8 if self.using_speakers() else 0.4)   # let the room's echo die down before listening again
         self.last_active = time.time()
 
+    # Checked in this order on purpose: a refusal word anywhere in the reply wins, even if the
+    # same reply also contains a word from _CONFIRM_YES ("no, don't do it" contains "do it";
+    # "not sure" contains "sure"). Only a reply with NO refusal word and at least one clear
+    # affirmative word counts as yes. Anything else - silence, "maybe", "what?" - is unclear and
+    # is treated as no (after a retry), never as an approval.
+    _CONFIRM_NO = re.compile(r"\b(no|nope|nah|negative|don'?t|do\s*not|dont|cancel|deny|denied|stop|wait|not)\b")
+    _CONFIRM_YES = re.compile(r"\b(yes|yeah|yep|yup|affirmative|approve|approved|go\s*ahead|do\s*it|confirmed|correct|sure|okay|ok)\b")
+
     def confirm(self, description: str) -> bool:
-        """Spoken yes/no approval."""
+        """Spoken yes/no approval. Strict: refusal words are checked first and win; only a
+        clear, unambiguous affirmative counts as yes; anything else is treated as no."""
         first = description.split("\n", 1)[0]
         spoken = first if len(first) <= 140 and "\n" not in description else first[:100].rsplit(" ", 1)[0] + ", the details are on screen"
         if "\n" in description or len(description) > 140:
@@ -679,9 +705,10 @@ class Voice:
             self.speak(f"I need your approval to {spoken}. Say yes or no.", barge=False)
             heard = self.listen_now().lower()
             print(f"(heard: {heard!r})")
-            if re.search(r"\b(yes|yeah|yep|approve|go ahead|do it|sure|okay)\b", heard):
-                return True
-            if re.search(r"\b(no|nope|deny|cancel|stop|don't)\b", heard):
+            if self._CONFIRM_NO.search(heard):
                 return False
-        self.speak("I didn't catch that, so I won't do it.", barge=False)
+            if self._CONFIRM_YES.search(heard):
+                return True
+            # unclear (empty, off-topic, etc.) - ask once more before defaulting to no
+        self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
         return False

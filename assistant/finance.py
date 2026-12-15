@@ -7,7 +7,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from .tools import tool
+from .tools import http_get_with_retry, tool
 
 DISCLAIMER = "Data only, not financial advice: past moves don't guarantee future returns and you can lose money."
 
@@ -85,9 +85,7 @@ INDIA_INDEX = ("^NSEI", "^BSESN")  # Nifty 50, Sensex
 
 
 def _get_json(url: str, params: Optional[dict] = None) -> dict:
-    import httpx
-    r = httpx.get(url, params=params, headers=_HDR, timeout=15)
-    r.raise_for_status()
+    r = http_get_with_retry(url, params=params, headers=_HDR, timeout=15)
     return r.json()
 
 

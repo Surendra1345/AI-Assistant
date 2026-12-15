@@ -3,6 +3,7 @@ Groq/Ollama brain path and fallback chain, barge-in, wake matching, config loade
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -257,6 +258,26 @@ def test_claude_failure_falls_to_groq(monkeypatch):
     assert a.run("hi") == "groq answer" and a.messages == []
 
 
+def test_switching_brains_mid_session_keeps_prior_context(monkeypatch):
+    """Claude and Groq used to keep two entirely separate histories, so a later turn landing on a
+    different brain than an earlier one had no memory of it at all. Turn 1 here is answered by
+    Claude; turn 2's Claude call fails and falls back to Groq, which must still see what was said
+    in turn 1 instead of starting from a blank history."""
+    monkeypatch.setattr(config, "GROQ_API_KEY", "x")
+    client = NS(messages=NS(create=lambda **k: NS(
+        stop_reason="end_turn", content=[NS(type="text", text="Got it, your dog is named Rex.")])))
+    a = Agent(client)
+    assert a.run("my dog is named Rex, remember that") == "Got it, your dog is named Rex."
+
+    class APIConnectionError(Exception): pass
+    a.client = NS(messages=NS(create=lambda **k: (_ for _ in ()).throw(APIConnectionError())))
+    seen = {}
+    a._chat_openai = lambda name, payload: (seen.__setitem__("payload", payload), msg("Rex is a good name."))[1]
+    assert a.run("what's my dog's name again?") == "Rex is a good name."
+    texts = [m["content"] for m in seen["payload"]["messages"] if isinstance(m.get("content"), str)]
+    assert any("Rex" in t for t in texts)   # Groq saw Claude's earlier turn, not a blank history
+
+
 def test_openai_history_trim_keeps_pairs():
     msgs = []
     for i in range(30):
@@ -397,6 +418,71 @@ def test_quick_approval_with_punctuation_and_stop_words():
     assert main.handle(agent, ap, "approve 99") == "There's no pending approval with that number."
     assert main.handle(agent, ap, "tell me a story") == "AGENT"
     assert ":" in main.handle(agent, ap, "what time is it")      # router, not the agent
+
+
+def test_phone_cannot_resolve_approvals():
+    """Approvals must be voice/local-input only. A phone request (from_phone=True) must never be
+    able to approve or deny a pending action, even with a perfectly formed "approve N"."""
+    ap = Approvals(lambda *a: None)
+    agent = NS(run=lambda t, confidence=1.0: "AGENT")
+    reply = main.handle(agent, ap, "approve 1", from_phone=True)
+    assert "voice" in reply.lower() or "mac" in reply.lower()
+    assert "Done." not in reply and "no pending approval" not in reply.lower()
+    # the same text from voice/local input still works exactly as before
+    assert main.handle(agent, ap, "approve 1", from_phone=False) == "There's no pending approval with that number."
+
+
+# ------------------------------------------------------------ mic ownership (REMOTE_ACCESS's background
+# voice thread and speak()'s barge-in stream must never hold the microphone at the same time)
+def test_record_waits_for_the_mic_lock_before_opening_a_stream(monkeypatch):
+    """Simulates speak()'s barge-in stream holding the mic while record() (as called by the
+    background voice-feed thread with REMOTE_ACCESS on) wants it too: record() must wait its turn,
+    not open a second concurrent stream."""
+    order = []
+
+    class FakeStream:
+        def __enter__(self):
+            order.append("record_stream_open")
+            return self
+        def __exit__(self, *a): return False
+        def read(self, n): return np.zeros((n, 1), "float32"), False
+
+    v = Voice()
+    monkeypatch.setattr(v, "_audio", lambda: NS(InputStream=lambda **kw: FakeStream()))
+    monkeypatch.setattr(v, "input_device", lambda: None)
+    v._mic_lock.acquire()
+    order.append("lock_held_elsewhere")
+
+    def release_later():
+        time.sleep(0.05)
+        order.append("lock_released")
+        v._mic_lock.release()
+    threading.Thread(target=release_later, daemon=True).start()
+
+    v.record(max_seconds=1, silence_seconds=0.05, first_word_timeout=0.2)
+    assert order == ["lock_held_elsewhere", "lock_released", "record_stream_open"]
+
+
+def test_speak_skips_barge_in_rather_than_fight_over_the_mic(monkeypatch):
+    """If the background voice-feed thread already owns the mic (recording a phone-triggered or
+    voice request), speak()'s barge-in detection must not also try to open a stream - it should
+    just speak without barge-in for that utterance instead of stealing or blocking on the mic."""
+    v = Voice()
+    monkeypatch.setattr(v, "using_speakers", lambda: False)   # barge_enabled() -> True (auto, headphones)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    opened = []
+
+    def should_not_open(**kw):
+        opened.append(True)
+        raise AssertionError("must not open a second mic stream while one is in use")
+    monkeypatch.setattr(v, "_audio", lambda: NS(InputStream=should_not_open))
+
+    v._mic_lock.acquire()   # simulate the background thread owning the mic
+    try:
+        v.speak("hello there", barge=True)
+    finally:
+        v._mic_lock.release()
+    assert opened == []
 
 
 # ------------------------------------------------------------ voice logic that needs no mic
@@ -564,7 +650,7 @@ def test_main_loop_survives_audio_errors(monkeypatch):
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
     monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=lambda t, confidence=1.0: "x"), Approvals(lambda *a: None)))
     monkeypatch.setattr(main, "greet", lambda v=None: None)
-    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda: True, report=lambda: None))
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
     monkeypatch.setattr("sys.argv", ["assistant"])
     with pytest.raises(SystemExit):
         main.main()
@@ -604,7 +690,7 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     queue_ready = threading.Event()
 
     class FakeWebVisualizer:
-        def __init__(self, request_queue=None, open_browser=True):
+        def __init__(self, request_queue=None, open_browser=True, token=""):
             captured["queue"] = request_queue
             queue_ready.set()
         def start(self): pass
@@ -618,7 +704,7 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
     monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=lambda t, confidence=1.0: f"reply to {t}"), Approvals(lambda *a: None)))
     monkeypatch.setattr(main, "greet", lambda v=None: None)
-    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda: True, report=lambda: None))
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
     monkeypatch.setattr("sys.argv", ["assistant"])
 
     phone_replies = queue_mod.Queue()
@@ -638,6 +724,69 @@ def test_remote_access_routes_phone_messages_separately_from_voice(monkeypatch):
     assert received["reply"] == "reply to tell me about the quarterly report xyz123"
     assert "reply to tell me about the quarterly report xyz123" not in calls["spoken"]        # never spoken aloud on the Mac
     assert any(":" in t for t in calls["spoken"])                    # the voice request (what time is it) still got spoken
+
+
+def test_phone_request_that_errors_gets_an_immediate_reply_not_a_90s_hang(monkeypatch):
+    """A phone request that raises inside handle()/agent.run() used to fall straight into the
+    outer hiccup/retry handler, which never called respond() - so the phone's HTTP call just sat
+    on its 90s timeout. It must now get a clear error back right away."""
+    import queue as queue_mod
+
+    class V:
+        def __init__(self):
+            self.visualizer = None
+            self._quit_sent = False
+        def listen(self):
+            if self._quit_sent:
+                threading.Event().wait()   # main() has exited; block this leaked daemon thread quietly
+            phone_handled.wait(timeout=5)
+            self._quit_sent = True
+            return "quit"
+        def using_speakers(self): return True
+        def speak(self, t, barge=True): pass
+        def confirm(self, d): return True
+
+    captured = {}
+    queue_ready = threading.Event()
+    phone_handled = threading.Event()
+
+    class FakeWebVisualizer:
+        def __init__(self, request_queue=None, open_browser=True, token=""):
+            captured["queue"] = request_queue
+            queue_ready.set()
+        def start(self): pass
+        def stop(self): pass
+
+    def failing_run(text, confidence=1.0):
+        raise RuntimeError("boom")
+
+    import assistant.voice as voicemod
+    import assistant.webserver as webservermod
+    monkeypatch.setattr(voicemod, "Voice", V)
+    monkeypatch.setattr(webservermod, "WebVisualizer", FakeWebVisualizer)
+    monkeypatch.setattr(config, "REMOTE_ACCESS", True)
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    monkeypatch.setattr(main, "build", lambda voice=None: (NS(run=failing_run), Approvals(lambda *a: None)))
+    monkeypatch.setattr(main, "greet", lambda v=None: None)
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
+    monkeypatch.setattr("sys.argv", ["assistant"])
+
+    phone_replies = queue_mod.Queue()
+    received = {}
+
+    def phone_client():
+        if not queue_ready.wait(timeout=5):
+            received["error"] = "request queue was never created"
+            return
+        captured["queue"].put(("trigger a failure", 1.0, phone_replies.put))
+        received["reply"] = phone_replies.get(timeout=5)   # must not need the full 90s timeout to arrive
+        phone_handled.set()
+
+    threading.Thread(target=phone_client, daemon=True).start()
+    with pytest.raises(SystemExit):
+        main.main()
+    assert "error" not in received, received.get("error")
+    assert "error" in received["reply"].lower() and "RuntimeError" in received["reply"]
 
 
 # ------------------------------------------------------------ own-voice handling: echo, strictness, smarter barge-in
