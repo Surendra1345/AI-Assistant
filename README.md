@@ -1,6 +1,6 @@
 # Mac Assistant ("Jarvis")
 
-A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 47 tools — mail, files, notes, reminders, research, markets, code, apps, music.
+A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 51 tools — mail, files, notes, reminders, research, markets, code, apps, music.
 
 **Local on your Mac:** wake word, speech-to-text (Whisper), speech output (Piper / ElevenLabs / macOS `say`), files, notes, reminders.
 **Cloud:** only the *text* of your requests and tool results goes to Claude (or Groq) for planning. Your audio never leaves the Mac.
