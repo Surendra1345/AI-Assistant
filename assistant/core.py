@@ -6,7 +6,7 @@
                               |
     decide() picks ONE route, in this order:
       approval  "approve 3" / "deny 3" for a background task's question (never from the phone)
-      quit      "quit", "exit", "stop listening" (only from the Mac itself)
+      quit      "quit", "exit", "shut down", "stop listening" (only from the Mac itself)
       stop      "stop", "never mind": say nothing
       dismiss   "thanks", "goodbye": short reply, and the conversation ends (back to the wake word)
       fast      a simple command the router can do instantly with no AI call (open an app, volume,
@@ -27,16 +27,24 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import router
+from . import config, router
 
 log = logging.getLogger("core")
 
-STOP_WORDS = re.compile(r"^\W*(stop|quiet|enough|cancel|never ?mind|okay|ok|shh+|wait)\W*$", re.I)
+STOP_WORDS = re.compile(r"^\W*(stop|quiet|enough|cancel|never ?mind|okay|ok|shh+|wait|shut up|be quiet|stop talking|silence|"
+                        r"stop it|that'?s enough)\W*$", re.I)
 DISMISS = re.compile(r"^\W*(?:ok(?:ay)?\s+|alright\s+)?(thanks|thank you|cheers|good ?bye|bye|see you|good night|that'?s all|that will be all|that'?ll be all|go to sleep|dismissed|"
                      r"i'?m good|nothing else|that'?s it)(?:\s+(?:so much|a lot|very much))?(?:\s+\w+)?\W*$", re.I)
 # Ends the program. "Goodbye" is NOT here: it just ends the conversation (see DISMISS),
 # so Jarvis goes back to waiting for the wake word instead of shutting down.
-QUIT = re.compile(r"\W*(quit|exit|stop listening)\W*", re.I)
+# Spoken versions come in many shapes ("Shut down.", "Jarvis, shut down now", "turn yourself off"), and one that
+# isn't caught here goes to the AI, which used to answer "Shutting down now." and carry on listening.
+_NAME = "|".join(sorted({"jarvis", config.ASSISTANT_NAME.lower(), config.WAKE_WORD.split("_")[-1].lower()} - {""}))
+_QUIT_WORDS = (r"quit|exit|stop listening|shut ?down|shut (?:yourself |it |everything )?(?:down|off)|"
+               r"turn (?:yourself |it )?off|power (?:down|off)|switch (?:yourself |it )?off|go offline|close (?:down|yourself)|"
+               r"(?:exit|quit|close|stop) (?:the )?(?:program|app|assistant|" + _NAME + r")")
+QUIT = re.compile(r"\W*(?:(?:hey\W+)?(?:" + _NAME + r")\W+)?(?:(?:please|okay|ok|now|alright|right|you can)\W+)*(?:" + _QUIT_WORDS +
+                  r")(?:\W+(?:" + _NAME + r"|now|please|completely|for (?:now|today)|then))*\W*", re.I)
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
 SOURCES = ("voice", "text", "phone")
@@ -93,7 +101,7 @@ class Jarvis:
             if route == "approval":
                 return Reply(self._approval(req), "approval")
             if route == "quit":
-                return Reply("", "quit", quit=True)
+                return Reply("Shutting down. Goodbye.", "quit", quit=True)
             if route == "stop":
                 return Reply("", "stop")
             if route == "dismiss":

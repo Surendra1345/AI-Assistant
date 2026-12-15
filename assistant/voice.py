@@ -60,6 +60,8 @@ class Voice:
         self.last_miss = 0.0         # loudest sound in a recording that timed out with nobody speaking
         self.last_drop = ""          # why transcribe() returned no words for audio that had sound in it
         self._quiet_hint_at = 0.0
+        self.last_level = 0.0        # typical level of the last recording (to suggest a MIC_THRESHOLD for a noisy room)
+        self._noise_at, self._noise_count = 0.0, 0
         self._playing = None         # the afplay/say process speaking right now (stopped on shutdown)
 
     # ---- lazy loading keeps startup fast and memory low
@@ -99,11 +101,11 @@ class Voice:
         return any(k in name for k in ("speaker", "macbook", "built-in", "imac", "display"))
 
     def barge_enabled(self) -> bool:
-        if config.BARGE_IN in ("1", "true", "on"):
-            return True
-        if config.BARGE_IN in ("0", "false", "off"):
-            return False
-        return not self.using_speakers()                     # auto
+        """Talking over it stops it. On by default with the laptop speakers too: when the mic hears something
+        that isn't the expected echo of our own voice, playback is PAUSED (so the speakers go quiet) and only
+        what's heard during the pause is transcribed. If that turns out to be our own words, or nothing, the
+        sentence carries on where it was; only real words from you stop it. BARGE_IN=0 turns it off."""
+        return config.BARGE_IN not in ("0", "false", "off")
 
     def followup_seconds(self) -> int:
         if config.FOLLOWUP_SECONDS >= 0:
@@ -184,9 +186,11 @@ class Voice:
         sd = self._audio()
         block = 1600  # 100 ms
         self.last_rms, self.last_miss = 0.0, 0.0
-        preroll, chunks, levels = deque(maxlen=5), [], []
+        preroll, chunks, levels, levels_spoken, peak = deque(maxlen=5), [], [], [], 0.0
         started, quiet, t0, t_start, n = False, 0.0, time.time(), 0.0, 0
         threshold = self.speech_threshold(0.0, min_threshold)
+        while interruptible and self.speaking:      # another thread is talking: don't record our own voice
+            time.sleep(0.05)
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             while True:
                 data, _ = stream.read(block)
@@ -197,7 +201,8 @@ class Voice:
                 if self.visualizer is not None:
                     self.visualizer.set_level(min(1.0, rms * 12))   # mic RMS is tiny; scale up for the ring
                 if not started:
-                    if interruptible and self._listen_paused.is_set():
+                    if interruptible and (self._listen_paused.is_set() or self.speaking):
+                        # confirm() needs the mic, or we've started talking (its barge-in listener needs it)
                         return np.zeros(0, dtype="float32")
                     preroll.append(data)
                     if n == 1:                           # the first block after opening the mic can carry a click
@@ -220,10 +225,16 @@ class Voice:
                         return np.zeros(0, dtype="float32")
                     continue
                 chunks.append(data)
-                quiet = 0.0 if rms > threshold else quiet + 0.1
+                peak = max(peak, rms)
+                # Once there's clearly been speech, steady background sound well below it counts as a pause, so a
+                # fan or the TV doesn't keep the recording going for 30 s after you've finished.
+                end_bar = max(threshold, 0.2 * peak) if peak > 2.5 * threshold else threshold
+                quiet = 0.0 if rms > end_bar else quiet + 0.1
+                levels_spoken.append(rms)
                 if quiet >= silence_seconds or time.time() - t_start > max_seconds:
                     break
         self.last_threshold, self.last_miss = threshold, 0.0
+        self.last_level = float(np.median(levels_spoken)) if levels_spoken else 0.0
         return np.concatenate(chunks)
 
     @staticmethod
@@ -238,6 +249,23 @@ class Voice:
         """Say on screen (and in the log) that something was heard but not acted on, and why."""
         print(f"  ({why})")
         logging.getLogger("voice").info("dropped: %s", why)
+
+    def _no_words(self, audio):
+        """A recording had sound but no words (a fan, music, a cough, our own voice's echo). Say so once a minute
+        with what to do about it, not after every single one."""
+        why = f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}"
+        now = time.time()
+        if now - self._noise_at < 60:
+            self._noise_count += 1
+            logging.getLogger("voice").info("dropped: %s", why)
+            return
+        more = f"; {self._noise_count} more like it in the last minute" if self._noise_count else ""
+        self._noise_at, self._noise_count = now, 0
+        tip = ""
+        if self.last_level > 0 and not config.MIC_THRESHOLD:
+            tip = (f". If nobody was talking, background sound is loud enough to count as speech: "
+                   f"MIC_THRESHOLD={min(0.05, max(0.006, self.last_level * 1.3)):.3f} in .env raises the bar")
+        self._dropped(why + more + tip)
 
     def _hint_if_too_quiet(self):
         """A recording timed out with nobody speaking. If there WAS sound, just under the bar, say so (now and
@@ -278,8 +306,9 @@ class Voice:
 
         return result.astype("float32")
 
-    def transcribe(self, audio, prompt=None) -> tuple[str, float]:
-        """Transcribe audio. Return (text, confidence) where confidence is -9 (silent) to 1 (perfect)."""
+    def transcribe(self, audio, prompt=None, fast: bool = False) -> tuple[str, float]:
+        """Transcribe audio. Return (text, confidence) where confidence is -9 (silent) to 1 (perfect).
+        fast: a single guess per word (checking whether you talked over it has to be quick)."""
         if len(audio) < 1600:
             return "", -9.0
         import numpy as np
@@ -287,7 +316,7 @@ class Voice:
         peak = float(np.abs(audio).max())
         if 0 < peak < 0.5:  # quiet mic: boost (up to 8x) so Whisper gets a healthy signal
             audio = np.clip(audio * min(0.7 / peak, 8.0), -1.0, 1.0).astype("float32")
-        kw = dict(language=config.WHISPER_LANGUAGE, vad_filter=True, beam_size=1, initial_prompt=prompt,
+        kw = dict(language=config.WHISPER_LANGUAGE, vad_filter=True, beam_size=1 if fast else config.WHISPER_BEAM, initial_prompt=prompt,
                   condition_on_previous_text=False)
         try:
             segments = list(self._load_stt().transcribe(audio, **kw)[0])
@@ -352,6 +381,19 @@ class Voice:
             return False
         hit = sum(1 for w in mine if w in theirs or (len(w) >= 3 and any(t.startswith(w) or w.startswith(t) for t in theirs if len(t) >= 3)))
         return hit / len(mine) >= min_ratio
+
+    @classmethod
+    def _strip_echo(cls, text: str, said: str) -> str:
+        """`text` without the leading words that are just our own speech (`said`) picked up by the mic."""
+        words = (text or "").split()
+        i = 0
+        while i < len(words) and said:
+            w = re.sub(r"[^a-z0-9']", "", words[i].lower())
+            if w and not cls._echo_of(w, said):
+                break
+            i += 1
+        rest = " ".join(words[i:]).strip()
+        return "" if not re.search(r"[A-Za-z0-9]", rest) or cls._echo_of(rest, said) else rest
 
     def _is_echo(self, text: str) -> bool:
         """True if `text` is just our own last reply coming back through the speakers into the mic."""
@@ -452,7 +494,7 @@ class Voice:
             if config.WAKE_DEBUG:
                 print(f"  [loudest {self.last_rms:.3f}, {len(audio)/16000:.1f}s recorded, recognised: {text!r}]")
             if not text:
-                self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+                self._no_words(audio)
                 continue
             if self._is_echo(text):
                 self._dropped(f"ignored {text!r}: that was my own voice coming back through the speakers")
@@ -489,7 +531,8 @@ class Voice:
     def _report_nothing(self, audio):
         """After the wake word: say why nothing came through (silence, too quiet, or no words in the sound)."""
         if len(audio):
-            self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+            self._noise_at = 0.0                 # right after the wake word: always say why
+            self._no_words(audio)
         else:
             print(f"(didn't catch anything; loudest sound heard {self.last_rms:.4f}, needed {self.last_threshold:.4f}. "
                   f"Speak right after the Tink. If this stays near 0, run: python -m assistant.micdiag)")
@@ -536,7 +579,7 @@ class Voice:
                 continue
             text, self.last_conf = self.transcribe(audio)
             if not text:
-                self._dropped(f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}")
+                self._no_words(audio)
                 continue
             why = self._followup_reject_reason(text)
             if why is None:
@@ -719,7 +762,7 @@ class Voice:
                     continue
                 gain = sorted(st["gains"])[len(st["gains"]) // 2] if st["gains"] else 0.3
                 hot = rms > (min(gain, 3.0) * expected * 2.0 + 0.035) * st.get("boost", 1.0)
-                need = 3                                 # 0.3 s of unexpected sound
+                need = st.get("need", 3)                 # 0.3 s of unexpected sound (0.4 s on speakers)
                 if config.WAKE_DEBUG:
                     print(f"    k={k:3d} mic={rms:.3f} expected_echo={min(gain, 3.0) * expected:.3f} (own voice {expected:.3f}, gain {gain:.2f}) {'HOT' if hot else ''}")
             else:
@@ -727,7 +770,7 @@ class Voice:
                     st["base"] = max(st["base"], rms)
                     continue
                 hot = rms > max(0.03, 2.5 * st["base"]) * st.get("boost", 1.0)
-                need = 3
+                need = st.get("need", 3)
             st["hot"] = st["hot"] + 1 if hot else 0
             if st["hot"] >= need:
                 # Something loud: PAUSE our speech and listen. If it's really the user, stop for good; if it was
@@ -753,11 +796,15 @@ class Voice:
             quiet = 0.0 if rms > max(0.012, 0.35 * peak) else quiet + 0.1
             if quiet >= 0.6 and len(audio) >= 12:
                 break
-        text, _ = self.transcribe(np.concatenate(audio))
-        own_voice = bool(text) and self._echo_of(text, self.speaking_text)
+        heard, _ = self.transcribe(np.concatenate(audio), fast=True)
+        # The first 0.6 s (from before the pause) can still hold our own last words: keep only what's new.
+        text = self._strip_echo(heard, self.speaking_text)
+        own_voice = bool(heard) and not text
         if own_voice:                                      # we heard ourselves: be less jumpy for the rest of this message
             st["boost"] = min(st.get("boost", 1.0) * 1.6, 6.0)
-        if text and not own_voice and self.last_conf > -1.1 and not self._JUNK.match(text):
+        elif not text:                                     # a noise: a little less jumpy too
+            st["boost"] = min(st.get("boost", 1.0) * 1.25, 6.0)
+        if text and self.last_conf > -1.1 and not self._JUNK.match(text):
             proc.terminate()
             try:
                 os.kill(proc.pid, signal.SIGCONT)          # let the pending terminate take effect
@@ -799,7 +846,7 @@ class Voice:
                 # Non-blocking: if something else (e.g. the phone-triggered background listener)
                 # currently owns the mic, just speak without barge-in for this utterance rather
                 # than stall the reply waiting for it to finish.
-                if self._mic_lock.acquire(blocking=False):
+                if self._mic_lock.acquire(timeout=0.3):     # a waiting recording gives it up within 0.1 s
                     mic_locked = True
                     try:
                         stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
@@ -810,6 +857,9 @@ class Voice:
                         self._mic_lock.release()
                         mic_locked = False
             st = {"buf": [], "t": 0.0, "base": 0.0, "hot": 0, "k": 0, "gains": []}
+            if stream is not None and self.using_speakers():
+                # The mic hears every word we say: ask for a clearer, longer sound before pausing to check.
+                st["boost"], st["need"] = 1.5, 4
             sentences = self._sentences(clean)
             pool = ThreadPoolExecutor(1)
             try:

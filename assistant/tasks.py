@@ -1,4 +1,5 @@
 """Background task queue and the reminder scheduler."""
+import logging
 import re
 import subprocess
 import threading
@@ -126,8 +127,8 @@ class ReminderScheduler(threading.Thread):
         while not self._halt.is_set():
             try:
                 self.check_once()
-            except Exception:
-                pass
+            except Exception as e:      # keep going, but never fail silently: it shows up in the error log
+                logging.getLogger("tasks").warning("%s check failed: %s: %s", type(self).__name__, type(e).__name__, e)
             time.sleep(self._interval)
 
 
@@ -178,6 +179,6 @@ class ProactiveMonitor(threading.Thread):
         while not self._halt.is_set():
             try:
                 self.check_once()
-            except Exception:
-                pass
+            except Exception as e:      # keep going, but never fail silently: it shows up in the error log
+                logging.getLogger("tasks").warning("%s check failed: %s: %s", type(self).__name__, type(e).__name__, e)
             time.sleep(self._interval)

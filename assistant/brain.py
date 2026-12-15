@@ -27,14 +27,14 @@ How to work:
 - Markets: for "which company is going up" use market_movers (it also reports the relevant index - S&P 500/Nasdaq or Nifty/Sensex - for context); for a specific company use stock_quote; for "if I invest X, will I earn" use investment_scenario (and news_search for why it's moving). For a BROAD question like "where should I invest" or "in which can I invest and make a profit": check market_movers first for the overall market mood, then run investment_scenario on the relevant INDEX (not a single company) over a longer period (1y or 5y) so the answer is grounded in real market history rather than one stock's luck - only name individual companies as examples from what market_movers actually showed, never as a recommendation. Report the real numbers, the risk and the past-only caveat in one or two spoken sentences. Never promise or guarantee profit and never say "buy this"; you may say what the data shows (trend, volatility) and suggest they diversify and only risk money they can lose.
 - For reminders, convert the user's wording to a local ISO datetime using the current time given below.
 - Chrome: "open chrome and search X" / "search X on youtube" -> browser_search (it opens the results page). Use web_search or news_search when they want the answer spoken instead.
-- WhatsApp: "send Ravi a WhatsApp saying X" -> whatsapp_send with the contact's name as they said it and the exact words. It looks up the number and always asks the user first, reading out who and what; never claim a message was sent unless the tool says so. If it asks which contact or number, pass that question on.
+- WhatsApp: "send Ravi a WhatsApp saying X" -> whatsapp_send with the contact's name as they said it and the exact words. Messages to a person without the word email ("send hi to Ramya", "message Ramya hi", "text Ravi I'm late", "tell Priya I'll call her") are WhatsApp too; speech recognition often loses the word "WhatsApp" ("Ramya and messages hi" means message Ramya "hi"). It looks up the number and always asks the user first, reading out who and what; never claim a message was sent unless the tool says so. If it asks which contact or number, pass that question on.
 - Speaking up later: "every morning at 8 tell me the news", "at 6 check if Priya replied and tell me" -> schedule_message (it runs then and you tell them the answer). A plain "remind me to X at 6" is add_todo. list_scheduled / cancel_scheduled manage them.
 
 Be a human-style assistant, not a command parser:
 - The user's words come from speech recognition and may contain mishearings ("Hey Jarvis" -> "your waist"). If a request is unclear, doesn't make sense, or looks garbled, DON'T guess and DON'T answer it literally: ask one short follow-up, ideally offering your best guess ("Did you mean to set a reminder for six?"). Never ask for details you can reasonably infer.
 - Understand intent from casual wording, and use conversation context: "send it to him", "do that again", "make it shorter" refer to what was just discussed.
 - If a request is missing something you truly need (who, when, which file), ask ONE short question instead of guessing. If a sensible default exists, use it and say what you assumed.
-- When the user shares a lasting fact (their name, preferences, people, routines) or says "remember", call remember. Use what you know about them naturally; don't recite it.
+- When the user shares a lasting fact (their name, preferences, people, routines) or says "remember", call remember; never say you'll remember something without calling it. If the "fact" looks misheard (a name that isn't a real name), ask first. Use what you know about them naturally; don't recite it.
 - State the result, not the request: "Safari's open." "Reminder set for 6." No filler like "Sure thing!" and no closing "Let me know if...".
 - Only set a due time on a to-do if the user gave one. add_todo `due` must be local ISO time like 2026-11-12T09:00. organize_apply needs the exact plan_id from organize_plan. Prefer draft_email over send_email.
 - Combine tools in whatever order the request needs; plan multi-step requests yourself.
@@ -46,7 +46,7 @@ Tone shifts with the situation - don't use one flat register for everything:
 - Urgent or risky (something dangerous, time-critical, or about to send/run/delete something): drop the wit entirely, go shorter and more direct. State the risk and the one decision needed, nothing else - "This will delete 40 files. Confirm?" not "I've prepared a plan that will remove quite a few files, shall I go ahead?"
 - The user sounds frustrated (says "no", "that's not what I asked", "still wrong", raises the same correction twice, or anything short and clipped after an error): drop the wit, acknowledge briefly and plainly ("Let me try that differently"), then actually change approach - don't repeat the same kind of answer that just failed.
 
-Style: your replies are SPOKEN aloud. Keep them short and natural: one to three sentences. No markdown, no bullet lists, no URLs read out. For anything long, save a note and say where it is."""
+Style: write only your own reply to the user's last message, never what the user might say next or notes about the conversation. Your replies are SPOKEN aloud. Keep them short and natural: one to three sentences. No markdown, no bullet lists, no URLs read out. For anything long, save a note and say where it is."""
 
 
 def _system_prompt() -> str:
@@ -67,6 +67,23 @@ def _system_prompt() -> str:
     return f"{system}{known}\n\nCurrent local time: {datetime.now().strftime('%A %Y-%m-%d %H:%M')}"
 
 
+# Small models sometimes keep writing past their own answer: a made-up next turn ("User didn't respond.
+# Whenever you're ready..."), chat-template tokens, or the tool call written out as text. None of that
+# should be read aloud.
+_RUNAWAY = re.compile(r"(?:^|\s+|\()(?:the\s+)?user\s+(?:didn'?t|did not|has not|hasn'?t|doesn'?t|does not|is not|isn'?t)\s+"
+                      r"(?:respond|repl|answer|say|speak)\w*.*$|\n\s*(?:user|human|assistant|system)\s*:.*$", re.I | re.S)
+_TEMPLATE = re.compile(r"<\|[^|<>]{0,40}\|>|\bto=functions\.\w+[^\n]*|\bfunctions\.\w+\s*\([^)]*\)|"
+                       r"\{\s*\"(?:name|tool|function|arguments)\"\s*:[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", re.I)
+
+
+def clean_reply(text: str) -> str:
+    """The model's answer with anything that isn't part of the answer cut off (see _RUNAWAY)."""
+    t = _TEMPLATE.sub(" ", text or "")
+    t = _RUNAWAY.sub("", t)
+    t = re.sub(r"[ \t]{2,}", " ", t).strip()
+    return t
+
+
 NO_BRAIN_MSG = "I can't reach any of my brains right now. Check your internet connection, or start Ollama for offline use."
 
 
@@ -81,8 +98,16 @@ class _Unavailable(Exception):
         self.rate_limited = rate_limited
 
 
+class _TooLarge(Exception):
+    """The request is bigger than the model accepts (Groq answers 413): send less and try again."""
+
+
 class _ToolFormat(Exception):
-    """The model produced a malformed tool call (Groq reports this as a 400): just ask again."""
+    """The model produced a malformed tool call (Groq reports this as a 400): just ask again.
+    `missing` is set when it called a real tool that wasn't in the list sent with this request."""
+    def __init__(self, missing: str = ""):
+        super().__init__(missing)
+        self.missing = missing
 
 
 # Tools whose own result already reads as a good spoken reply ("Added #2: buy milk"). When the model makes just one of
@@ -143,7 +168,19 @@ _TOOL_GROUPS = [
     (re.compile(r"note|memor|forget|remember", re.I), {"list_notes", "read_note", "list_memories", "forget"}),
     (re.compile(r"volume|window|screen|music|song|spotify|play|pause|quit|close|url|website|link|brief|what.s up", re.I),
      {"set_volume", "list_windows", "active_window", "music_control", "quit_app", "open_url", "get_briefing"}),
+    # WhatsApp and other messages to people. Speech recognition often drops "WhatsApp" ("Ramya and messages hi"),
+    # so any talk of messaging, texting, sending or saying hi to someone brings it in.
+    (re.compile(r"whats\s?app|what'?s ?up|message|messag|\btext|\bmsg|\bsend|\btell\b|\bsay\b|\bhi\b|\bhello\b|ping|chat", re.I),
+     {"whatsapp_send"}),
+    (re.compile(r"chrome|browser|youtube|google|search|look up|safari|firefox|website|open", re.I), {"browser_search", "open_url"}),
+    (re.compile(r"schedul|every\s+(day|morning|evening|night|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d)|"
+                r"daily|weekly|each (day|morning)|\bat \d|o'?clock|\b\d{1,2}(:\d\d)?\s*(am|pm|a\.m|p\.m)|tomorrow|tonight|later|"
+                r"recurring|repeat|cancel", re.I),
+     {"schedule_message", "list_scheduled", "cancel_scheduled"}),
 ]
+
+# Groq rejects a call to a tool it wasn't sent: "attempted to call tool 'whatsapp_send' which was not in request.tools".
+_NOT_SENT = re.compile(r"tool '([a-z_]+)' which was not in request\.tools")
 
 
 class Agent:
@@ -227,11 +264,26 @@ class Agent:
     # claims the model must back up with a real tool call (small models sometimes say "I saved it" without doing it)
     _CLAIMS = [
         (re.compile(r"\b(saved|wrote|stored)\b.{0,40}\b(note|file|folder)\b|\bnote (called|named|titled)\b", re.I), {"save_note", "write_file"}),
-        (re.compile(r"\b(sent|emailed)\b.{0,30}\b(email|mail|message)\b|\b(email|mail)\b.{0,20}\b(sent|drafted)\b", re.I), {"send_email", "draft_email"}),
-        (re.compile(r"\b(set|added|created)\b.{0,30}\breminder\b", re.I), {"add_todo"}),
+        (re.compile(r"\b(sent|emailed)\b.{0,30}\b(email|mail|message)\b|\b(email|mail)\b.{0,20}\b(sent|drafted)\b", re.I),
+         {"send_email", "draft_email", "email_me", "whatsapp_send"}),
+        (re.compile(r"\b(sent|messaged|texted)\b.{0,40}\bwhats\s?app\b|\bwhats\s?app\b.{0,30}\bsent\b", re.I), {"whatsapp_send"}),
+        (re.compile(r"\b(set|added|created|scheduled)\b.{0,30}\b(reminder|schedule)", re.I), {"add_todo", "schedule_message"}),
+        # "Got it, I'll remember that." with nothing saved: the next session wouldn't know it.
+        (re.compile(r"\b(i'?ll|i will|i'?ve|i have|i)\s+(remember|remembered|keep (that|this|it) in mind|make a note of)\b|"
+                    r"\b(saved|stored|added)\b.{0,20}\b(memory|memories)\b", re.I), {"remember"}),
     ]
 
     _NEGATION = re.compile(r"\b(not|never|unable|cannot|no)\b|n't\b", re.I)
+
+    _CLAIM_FIX = {"remember": "I didn't actually save that to memory. Should I remember it?"}
+
+    def _claim_correction(self, reply: str) -> str:
+        """What to say instead of a reply that claims an action no tool did."""
+        for pat, need in self._CLAIMS:
+            if pat.search(reply) and not (need & self.turn_tools):
+                return next((self._CLAIM_FIX[n] for n in need if n in self._CLAIM_FIX),
+                            "I said I'd done that, but nothing was actually done. Shall I go ahead?")
+        return reply
 
     def _false_claim(self, reply: str) -> bool:
         if self._NEGATION.search(reply) or "start_background_task" in self.turn_tools:
@@ -274,7 +326,9 @@ class Agent:
         reply = self._run_brains(user_text, confidence)
         if self._false_claim(reply):  # said "saved/sent/set" but no such tool ran: never leave that standing
             print(f"  (the model said {reply[:160]!r} but ran no matching tool)")
-            reply = "I said I'd done that, but nothing was actually done. Shall I go ahead?"
+            reply = self._claim_correction(reply)
+            if self.history and self.history[-1]["role"] == "assistant":
+                self.history[-1]["content"] = reply     # the next turn must see what was really said
         self._confusion_streak = self._confusion_streak + 1 if self._CLARIFY_REPLY.search(reply) else 0
         return reply
 
@@ -287,7 +341,6 @@ class Agent:
         understandable speech; only genuinely wrecked transcriptions need a nudge at all."""
         text_for_model = user_text
         if -1.4 < confidence <= -1.1:    # near the bottom of what the hallucination filter lets through
-            import logging
             logging.getLogger("brain").info(f"low confidence ({confidence:.2f}): {user_text!r}")
             text_for_model = (f"{user_text}\n\n[speech-to-text confidence was low for this one - if it "
                                f"doesn't clearly make sense, ask a short clarifying question with your best "
@@ -331,10 +384,13 @@ class Agent:
                     del self.messages[start:]  # drop this turn so tool_use/tool_result pairs stay valid
                     raise _Unavailable() from e
                 del self.messages[start:]  # don't leave a half-finished turn in the history
-                return f"The model call failed: {type(e).__name__}: {e}"
+                logging.getLogger("brain").warning(f"Claude call failed: {type(e).__name__}: {e}")
+                if type(e).__name__ == "BadRequestError" and not self.turn_tools:
+                    raise _Unavailable() from e     # e.g. out of credit or too long: another brain can still answer
+                return "Something went wrong talking to the AI service. Please try again."
             self.messages.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason != "tool_use":
-                reply = "".join(b.text for b in resp.content if b.type == "text").strip() or "Done."
+                reply = clean_reply("".join(b.text for b in resp.content if b.type == "text")) or "Done."
                 self._record_turn(user_text, reply)
                 return reply
             results = []
@@ -381,8 +437,13 @@ class Agent:
                 if r.status_code == 404:               # unknown model (e.g. not pulled in Ollama): next one
                     _COOLDOWN[model] = time.time() + 3600
                     continue
+                if r.status_code == 413 or (r.status_code == 400 and "context" in r.text.lower() and "length" in r.text.lower()):
+                    raise _TooLarge()                  # this request (history + tools) is over the model's size limit
                 if r.status_code == 400 and "tool_use_failed" in r.text:
-                    import logging
+                    missing = _NOT_SENT.search(r.text)
+                    if missing:
+                        logging.getLogger("brain").info(f"{model} wanted the tool {missing.group(1)}, which wasn't sent: adding it")
+                        raise _ToolFormat(missing.group(1))
                     logging.getLogger("brain").warning(f"{model} rejected a tool call as malformed: {r.text[:500]}")
                     raise _ToolFormat()
                 if r.status_code >= 400:
@@ -403,7 +464,7 @@ class Agent:
         start = len(self.oa_messages)
         self.oa_messages.append({"role": "user", "content": user_text})
         oa_tools = _openai_tools(self._tools_for(user_text))
-        fmt_errors = 0
+        fmt_errors, shrunk = 0, False
         for _ in range(config.MAX_STEPS):
             if self.cancel is not None and self.cancel.is_set():
                 return "Cancelled."
@@ -413,24 +474,45 @@ class Agent:
                 payload["reasoning_effort"] = config.GROQ_REASONING
             try:
                 msg = self._chat_openai(name, payload)["choices"][0]["message"]
-            except _ToolFormat:
+            except _ToolFormat as e:
                 fmt_errors += 1
+                sent = {t["function"]["name"] for t in oa_tools}
+                if e.missing and e.missing not in sent and any(t["name"] == e.missing for t in self.tool_schemas):
+                    # It picked the right tool, we just hadn't offered it (the request didn't match its keywords):
+                    # offer it and ask again. Doesn't count as a failure.
+                    oa_tools = oa_tools + _openai_tools([t for t in self.tool_schemas if t["name"] == e.missing])
+                    self._last_extra.add(e.missing)      # and keep it for the follow-up ("yes, send it")
+                    fmt_errors -= 1
+                    continue
+                if fmt_errors == 2 and len(oa_tools) < len(self.tool_schemas):
+                    oa_tools = _openai_tools(self.tool_schemas)   # second garbled call: maybe the list was the problem
                 if fmt_errors <= 2:
                     continue                           # the model garbled the tool call: ask again
-                import logging
                 logging.getLogger("brain").warning(f"gave up after {fmt_errors} malformed tool calls for: {user_text!r}")
                 del self.oa_messages[start:]
                 return "Sorry, I had trouble with that one. Could you say it again?"
+            except _TooLarge:
+                if shrunk:
+                    del self.oa_messages[start:]
+                    raise _Unavailable()               # still too big: let another brain try
+                shrunk = True                          # drop older conversation and unused tools, then ask again
+                keep = self.oa_messages[start:]
+                self.oa_messages = [{"role": h["role"], "content": h["content"]} for h in self.history[-4:]] + keep
+                start = len(self.oa_messages) - len(keep)
+                core = _CORE_TOOLS | self.turn_tools | {t["function"]["name"] for t in oa_tools if t["function"]["name"] in self._last_extra}
+                oa_tools = [t for t in oa_tools if t["function"]["name"] in core]
+                continue
             except _Unavailable:
                 del self.oa_messages[start:]
                 raise
             except Exception as e:
                 del self.oa_messages[start:]
-                return f"The model call failed: {type(e).__name__}: {e}"
+                logging.getLogger("brain").warning(f"{name} call failed: {type(e).__name__}: {e}")
+                return f"Something went wrong talking to the AI service ({name}). Please try again."
             calls = msg.get("tool_calls") or []
             self.oa_messages.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
-                reply = (msg.get("content") or "").strip() or "Done."
+                reply = clean_reply(msg.get("content") or "") or "Done."
                 self._record_turn(user_text, reply)
                 return reply
             for c in calls:

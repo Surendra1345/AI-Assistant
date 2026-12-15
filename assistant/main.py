@@ -176,12 +176,12 @@ def main():
         print("Voice: ElevenLabs (Vikram)." if config.ELEVENLABS_API_KEY
               else f"Voice: {config.TTS_VOICE} (add ELEVENLABS_API_KEY to .env to use the Vikram voice).")
     if voice:
+        talk_over = "Talk over it to interrupt, or press Enter." if getattr(voice, "barge_enabled", lambda: False)() else "Press Enter to stop it talking."
         if voice.using_speakers():
             print(f"Using the laptop speakers: say '{config.WAKE_WORD.replace('_', ' ')}' to start, then keep talking without it until "
-                  "you've been quiet a while or say 'thanks' or 'goodbye'. Press Enter to stop it talking. "
-                  "(With earbuds you can also talk over it.)")
+                  f"you've been quiet a while or say 'thanks' or 'goodbye'. {talk_over} Say 'shut down' to quit.")
         else:
-            print("Headphones detected: you can talk over it, and keep chatting without the wake word.")
+            print(f"Headphones detected: keep chatting without the wake word. {talk_over} Say 'shut down' to quit.")
     print("Ready. Say or type 'quit' to exit.")
     greet(voice)
     failures = 0
@@ -224,6 +224,13 @@ def main():
                 source = "phone" if respond is not None else ("voice" if voice else "text")
                 result = jarvis.handle(Request(text, source, conf, respond))
                 if result.quit:
+                    if voice and result.text:
+                        try:
+                            voice.speak(result.text, barge=False)   # say it, so silence isn't mistaken for "still listening"
+                        except Exception:
+                            pass
+                    elif result.text:
+                        print(f"Assistant: {result.text}")
                     break
                 reply = result.text
                 failures = 0
