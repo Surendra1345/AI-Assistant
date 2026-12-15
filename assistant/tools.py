@@ -60,11 +60,19 @@ def http_get_with_retry(url: str, *, attempts: int = 3, base_delay: float = 0.5,
     raise last
 
 
+class NeedsInfo(Exception):
+    """A tool can't go ahead without one more detail from the user (two contacts match, no number...).
+    Its message goes back as-is, as a question, and nothing is done - no approval is even asked."""
+
+
 def tool(name: str, description: str, properties: dict, required: list[str] = (),
-         risky: bool = False, describe: Optional[Callable[[dict], str]] = None, foreground_only: bool = False):
+         risky: bool = False, describe: Optional[Callable[[dict], str]] = None, foreground_only: bool = False,
+         prepare: Optional[Callable[[dict], dict]] = None):
+    """`prepare(args) -> args` runs BEFORE the approval question, so a risky tool can work out exactly
+    what it will do (e.g. look up the contact's real number) and the user approves that, not a guess."""
     def deco(fn):
         TOOLS[name] = {
-            "fn": fn, "risky": risky, "describe": describe or (lambda a: f"{name} {a}"),
+            "fn": fn, "risky": risky, "describe": describe or (lambda a: f"{name} {a}"), "prepare": prepare,
             "schema": {"name": name, "description": description,
                        "input_schema": {"type": "object", "properties": properties, "required": list(required)}},
         }
@@ -86,6 +94,8 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
     try:
         if guard.args_contain_secret(args):
             return guard.REFUSAL + " Tell the user you can't use or store passwords, card numbers or keys."
+        if spec.get("prepare"):
+            args = spec["prepare"](dict(args))
         if spec["risky"]:
             description = spec["describe"](args)
             ok = SERVICES.approvals.request(name, description, task_id) if SERVICES.approvals else False
@@ -97,6 +107,8 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
         if spec["risky"]:
             log.info("risky action done: tool=%s task=%s request=%r result=%r", name, task_id, description, result[:300])
         return result
+    except NeedsInfo as e:   # not an error: a question back to the user, and nothing was done
+        return str(e)
     except Exception as e:  # tool errors go back to the model so it can adapt
         if spec["risky"]:
             log.warning("risky action failed: tool=%s task=%s request=%r error=%s: %s",
@@ -990,3 +1002,5 @@ def list_pending_approvals() -> str:
 
 
 from . import finance  # noqa: E402,F401  (registers calculate, stock_quote, market_movers, investment_scenario, news_search)
+from . import apps       # noqa: E402,F401  (registers browser_search, whatsapp_send)
+from . import scheduler  # noqa: E402,F401  (registers schedule_message, list_scheduled, cancel_scheduled)

@@ -1,16 +1,15 @@
 """Entry point.  python -m assistant          (voice)
                 python -m assistant --text   (type instead of talk; good for testing)"""
 import argparse
-import random
-import re
 import sys
 import threading
 import time
 
 from datetime import datetime, timedelta
 
-from . import config, finance, logging_config, macos, router, store, tools  # noqa: F401 (finance registers its tools)
+from . import config, finance, logging_config, macos, router, scheduler, store, tools  # noqa: F401 (finance registers its tools)
 from .brain import Agent
+from .core import DISMISS, QUICK_APPROVAL, QUIT, STOP_WORDS, Jarvis, Request, run_scheduled  # noqa: F401 (re-exported)
 from .health import HealthCheck
 from .safety import Approvals
 from .tasks import ProactiveMonitor, ReminderScheduler, TaskManager
@@ -39,6 +38,10 @@ def build(voice=None):
     tools.SERVICES.approvals = approvals
     tools.SERVICES.tasks = TaskManager(lambda tid, cancel: Agent(client, tid, cancel), notify)
     ReminderScheduler(notify).start()
+    # Scheduled messages ("every morning at 8, tell me the news"): run through the central brain as
+    # background tasks, so anything risky they try is parked for "approve N", never done on its own.
+    scheduler.ensure_morning_brief(config.MORNING_BRIEF_AT)
+    scheduler.JobScheduler(lambda job: run_scheduled(job, tools.SERVICES.tasks, notify)).start()
     if config.PROACTIVE:
         ProactiveMonitor(notify).start()
     return Agent(client, persist=True), approvals
@@ -48,9 +51,6 @@ def text_confirm(description: str) -> bool:
     return input(f"\n  APPROVE? {description}\n  [y/N] ").strip().lower() in ("y", "yes")
 
 
-STOP_WORDS = re.compile(r"^\W*(stop|quiet|enough|cancel|never ?mind|okay|ok|shh+|wait)\W*$", re.I)
-DISMISS = re.compile(r"^\W*(?:ok(?:ay)?\s+|alright\s+)?(thanks|thank you|cheers|good ?bye|bye|see you|good night|that'?s all|that will be all|that'?ll be all|go to sleep|dismissed|"
-                     r"i'?m good|nothing else|that'?s it)(?:\s+(?:so much|a lot|very much))?(?:\s+\w+)?\W*$", re.I)
 # Said just before slow work starts, so the assistant never goes silent while it thinks.
 ACKS = {"web_search": "Searching now.", "news_search": "Checking the latest news.", "fetch_page": "Reading that page.",
         "market_movers": "Scanning the markets.", "stock_quote": "Pulling the prices.", "investment_scenario": "Running the numbers.",
@@ -66,43 +66,14 @@ def make_ack(voice):
     return ack
 
 
-# Ends the program. "Goodbye" is NOT here any more: it just ends the conversation (see DISMISS),
-# so Jarvis goes back to waiting for the wake word instead of shutting down.
-QUIT = re.compile(r"\W*(quit|exit|stop listening)\W*", re.I)
-QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
-
-
 def handle(agent: Agent, approvals: Approvals, text: str, confidence: float = 1.0, from_phone: bool = False) -> str:
-    m = QUICK_APPROVAL.match(text)  # fast path so approvals never wait on the model
-    if m:
-        if from_phone:
-            # Approvals are voice/local-input only: a phone on the same Wi-Fi (even with a valid
-            # token) must not be able to approve a risky action by typing "approve 3".
-            return "Approvals can only be given by voice or by typing directly on the Mac, not over the phone connection."
-        ok = approvals.resolve(int(m.group(2)), m.group(1).lower() == "approve")
-        return "Done." if ok else "There's no pending approval with that number."
-    if STOP_WORDS.match(text):  # "stop", "never mind"...: just stay quiet
-        return ""
-    if DISMISS.match(text):     # "thanks", "that's all": close the conversation
-        return random.choice(["Anytime.", "Of course.", "At your service.", "Standing by."])
-    fast = router.route(text)  # simple commands skip the model entirely
-    if fast is not None:
-        return fast
-    return agent.run(text, confidence)
+    """One request through the central brain (core.Jarvis). Kept for callers that only want the reply text."""
+    return Jarvis(agent, approvals).handle(Request(text, "phone" if from_phone else "voice", confidence)).text
 
 
 def handle_phone(agent: Agent, approvals: Approvals, text: str, confidence: float, respond) -> str:
-    """A request typed on the phone. Any yes/no it needs goes back to the phone (respond.ask), not
-    out loud on the Mac where nobody may be listening - otherwise the phone just waits and times out.
-    Only this request's own question goes there: "approve 3" for background tasks stays Mac-only."""
-    ask = getattr(respond, "ask", None)
-    previous = approvals.interactive_confirm
-    if ask is not None:
-        approvals.interactive_confirm = ask
-    try:
-        return handle(agent, approvals, text, confidence, from_phone=True)
-    finally:
-        approvals.interactive_confirm = previous
+    """A request typed on the phone: any yes/no it needs goes back to the phone (respond.ask)."""
+    return Jarvis(agent, approvals).handle(Request(text, "phone", confidence, respond)).text
 
 
 def _self_diagnosis() -> str:
@@ -181,6 +152,7 @@ def main():
             voice.visualizer = vis
     agent, approvals = build(voice)
     approvals.interactive_confirm = voice.confirm if voice else text_confirm
+    jarvis = Jarvis(agent, approvals)          # the central brain: every request below goes through it
     agent.on_first_tool = make_ack(voice)
 
     if voice and config.TTS_ENGINE == "elevenlabs":
@@ -232,12 +204,11 @@ def main():
                     continue
                 if voice:
                     print(f"You: {text}")
-                if respond is None and QUIT.fullmatch(text):
+                source = "phone" if respond is not None else ("voice" if voice else "text")
+                result = jarvis.handle(Request(text, source, conf, respond))
+                if result.quit:
                     break
-                if respond is not None:
-                    reply = handle_phone(agent, approvals, text, conf, respond)
-                else:
-                    reply = handle(agent, approvals, text, conf)
+                reply = result.text
                 failures = 0
                 if not reply:
                     if respond is not None:
@@ -247,7 +218,7 @@ def main():
                     respond(reply)                     # phone request: send the HTTP reply back, don't also speak locally
                 elif voice:
                     voice.speak(reply)
-                    if DISMISS.match(text):            # conversation over: back to waiting for the wake word
+                    if result.end_conversation:        # conversation over: back to waiting for the wake word
                         voice.last_active, voice.follow_until = 0.0, 0.0
                 else:
                     print(f"Assistant: {reply}")

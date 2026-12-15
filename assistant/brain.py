@@ -26,6 +26,9 @@ How to work:
 - Maths: use calculate for any arithmetic, percentages, interest or conversions; never compute in your head.
 - Markets: for "which company is going up" use market_movers (it also reports the relevant index - S&P 500/Nasdaq or Nifty/Sensex - for context); for a specific company use stock_quote; for "if I invest X, will I earn" use investment_scenario (and news_search for why it's moving). For a BROAD question like "where should I invest" or "in which can I invest and make a profit": check market_movers first for the overall market mood, then run investment_scenario on the relevant INDEX (not a single company) over a longer period (1y or 5y) so the answer is grounded in real market history rather than one stock's luck - only name individual companies as examples from what market_movers actually showed, never as a recommendation. Report the real numbers, the risk and the past-only caveat in one or two spoken sentences. Never promise or guarantee profit and never say "buy this"; you may say what the data shows (trend, volatility) and suggest they diversify and only risk money they can lose.
 - For reminders, convert the user's wording to a local ISO datetime using the current time given below.
+- Chrome: "open chrome and search X" / "search X on youtube" -> browser_search (it opens the results page). Use web_search or news_search when they want the answer spoken instead.
+- WhatsApp: "send Ravi a WhatsApp saying X" -> whatsapp_send with the contact's name as they said it and the exact words. It looks up the number and always asks the user first, reading out who and what; never claim a message was sent unless the tool says so. If it asks which contact or number, pass that question on.
+- Speaking up later: "every morning at 8 tell me the news", "at 6 check if Priya replied and tell me" -> schedule_message (it runs then and you tell them the answer). A plain "remind me to X at 6" is add_todo. list_scheduled / cancel_scheduled manage them.
 
 Be a human-style assistant, not a command parser:
 - The user's words come from speech recognition and may contain mishearings ("Hey Jarvis" -> "your waist"). If a request is unclear, doesn't make sense, or looks garbled, DON'T guess and DON'T answer it literally: ask one short follow-up, ideally offering your best guess ("Did you mean to set a reminder for six?"). Never ask for details you can reasonably infer.
@@ -86,7 +89,8 @@ class _ToolFormat(Exception):
 # these calls and it succeeds, we answer with the result directly: half the model calls, so faster and far fewer
 # tokens against the rate limit.
 TERMINAL_TOOLS = {"add_todo", "complete_todo", "remember", "forget", "open_app", "open_url", "open_file", "set_volume",
-                  "cancel_task", "email_me", "calculate", "quit_app", "music_control"}
+                  "cancel_task", "email_me", "calculate", "quit_app", "music_control", "browser_search", "whatsapp_send",
+                  "schedule_message", "cancel_scheduled"}
 # ...but only for a short, single request. "Check my mail and note which companies I applied to" must NOT stop after the
 # first tool, so look-up tools (check_mail, list_todos...) are never terminal and multi-part requests always continue.
 _MULTI_PART = re.compile(r"\b(and|then|also|after that|afterwards|so that|which|who|when did|summar\w*|notes?)\b", re.I)

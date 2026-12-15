@@ -760,8 +760,9 @@ class Voice:
         clear, unambiguous affirmative counts as yes; anything else is treated as no."""
         first = description.split("\n", 1)[0]
         spoken = first if len(first) <= 140 and "\n" not in description else first[:100].rsplit(" ", 1)[0] + ", the details are on screen"
-        if "\n" in description or len(description) > 140:
-            print(f"\n  APPROVAL NEEDED:\n  {description}\n")     # long text (code, email body) is shown, not read out
+        # Always shown on screen in full (who it goes to and the exact words), even when it's also read out;
+        # long text (code, an email body) is shown rather than read out.
+        print(f"\n  APPROVAL NEEDED:\n  {description}\n")
         self._listen_paused.set()        # make the wake-word listener (phone mode) hand over the mic
         try:
             for _ in range(2):
