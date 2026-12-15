@@ -1,11 +1,14 @@
 """Fast path: simple, unambiguous commands run directly with no model call (instant, free, works offline).
 Anything that doesn't match returns None and goes to the full agent."""
+import logging
 import re
 from typing import Optional
 
 from . import phrasing, tools
 
-_APP = re.compile(r"^\W*(?:please\s+)?(?:open|launch|start)\s+(?!(?:a|an|the|my)\s+(?:file|folder|email|note)\b)([\w .+&-]{2,40}?)\W*$", re.I)
+log = logging.getLogger("router")
+
+_APP = re.compile(r"^\W*(?:please\s+)?(?:open|launch|start)\s+(?!(?:it|this|that|them|those|one|again)\W*$)(?!(?:a|an|the|my)\s+(?:file|folder|email|note)\b)([\w .+&-]{2,40}?)\W*$", re.I)
 _FILE = re.compile(r"^\W*(?:please\s+)?(?:open|show|pull up)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:file\s+)?([\w .'&-]{2,60}?)\s+(?:file\s+)?(?:(?:in|on|from)\s+(?:my\s+|the\s+)?(downloads|desktop|documents)(?:\s+folder)?)\W*$", re.I)
 _QUIT = re.compile(r"^\W*(?:please\s+)?(?:close|quit)\s+(?!(?:it|this|that|the\s+window|window|tab|file|folder)\b)(?:the\s+)?([\w .+&-]{2,40}?)(?:\s+app)?\W*$", re.I)
 _PLAY = re.compile(r"^\W*(?:please\s+)?(?:play|resume|start)(?:\s+(?:the\s+|some\s+|my\s+)?(?:music|song|songs|spotify))?\W*$", re.I)
@@ -14,13 +17,29 @@ _NEXT = re.compile(r"^\W*(?:please\s+)?(?:next|skip)(?:\s+(?:the\s+)?(?:song|tra
 _PREV = re.compile(r"^\W*(?:please\s+)?(?:previous|go\s+back)(?:\s+(?:song|track))?\W*$|^\W*play\s+(?:the\s+)?previous\s+(?:song|track)\W*$", re.I)
 _NOWPLAYING = re.compile(r"^\W*(?:what(?:'s| is)\s+(?:this\s+song|playing|currently\s+playing|the\s+song)|what\s+song\s+is\s+(?:this|playing))\W*$", re.I)
 _VOL = re.compile(r"^\W*(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\W*(?:percent|%)?\W*$", re.I)
-_TIME = re.compile(r"^\W*what(?:'s| is)?\s+the\s+(?:time|date)\W*$|^\W*what\s+time\s+is\s+it\W*$", re.I)
+_TIME = re.compile(r"^\W*(?:what(?:'s| is)?\s+the\s+(?:time|date|day)|what\s+(?:time|day|date)\s+is\s+it|(?:tell me\s+)?the time|"
+                   r"time)(?:\s+(?:now|right now|today|please))?\W*$", re.I)
 _LIST = re.compile(r"^\W*(?:what(?:'s| is)\s+on\s+my\s+(?:list|to-?do\s*list)|(?:show|read)\s+(?:me\s+)?my\s+(?:to-?dos?|list))\W*$", re.I)
 _BRIEF = re.compile(r"^\W*(?:(?:give\s+me\s+)?(?:my\s+)?(?:briefing|brief\s+me)|what(?:'s| is)\s+(?:up|new)(?:\s+today)?)\W*$", re.I)
 _WINDOWS = re.compile(r"^\W*(?:what(?:'s| is| are)?\s+(?:windows|apps|programs)?\s*(?:are\s+)?(?:open|running)(?:\s+(?:now|right now|on my (?:mac|screen)))?|(?:check|show|list)\s+(?:me\s+)?(?:my\s+)?(?:open\s+)?(?:windows|apps)|what(?:'s| is)\s+on\s+my\s+screen)\W*$", re.I)
 _ACTIVE = re.compile(r"^\W*(?:what(?:'s| is)\s+(?:the\s+)?(?:active|current|front)\s+(?:window|app)|which\s+(?:window|app)\s+(?:am i|is)\s+(?:in|using|active|open|on|front).*|what\s+am\s+i\s+(?:using|looking at|working on))\W*$", re.I)
 _MAIL_CHECK = re.compile(r"^\W*(?:(?:can you\s+)?(?:check|read|show)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|unread\s+)?(?:mail|emails?|inbox)|(?:do i have|are there)\s+(?:any\s+)?(?:new\s+)?(?:mail|emails?)|any\s+(?:new\s+)?(?:mail|emails?))\W*$", re.I)
 _MAIL_OPEN = re.compile(r"^\W*(?:can you\s+)?(?:go to|open|launch)\s+(?:the\s+|my\s+)?(?:mail|email|inbox)(?:\s+app)?\W*$", re.I)
+# Everyday commands that need no thinking: no AI call at all, so they're instant and cost no Groq tokens.
+_NUM = r"(\d+(?:\.\d+)?|a|an|one|two|three|four|five|ten|fifteen|twenty|thirty|half an?)"
+_TIMER = re.compile(r"^\W*(?:set\s+|start\s+|put\s+)?(?:a\s+|an\s+)?(?:timer\s+(?:for\s+)?" + _NUM + r"\s*(min(?:ute)?s?|sec(?:ond)?s?|hours?|hrs?)|"
+                    + _NUM + r"\s*(min(?:ute)?s?|sec(?:ond)?s?|hours?|hrs?)\s+timer)(?:\s+for\s+(?:the\s+)?(?P<label>[\w ]{1,30}?))?\W*$", re.I)
+_ALARM = re.compile(r"^\W*(?:set\s+(?:an?\s+)?alarm\s+(?:for\s+|at\s+)?|wake\s+me\s+(?:up\s+)?at\s+)(?P<at>\d{1,2}(?::\d{2}|\s\d{2})?\s*(?:[ap]\.?\s?m\.?)?)"
+                    r"(?:\s+(?:tomorrow|in the morning|morning))?\W*$", re.I)
+_WORDNUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20,
+            "thirty": 30, "half a": 0.5, "half an": 0.5}
+_SYS = [(re.compile(r"^\W*(?:mute|mute (?:the )?(?:mac|sound|audio|volume))\W*$", re.I), "mute"),
+        (re.compile(r"^\W*unmute(?: (?:the )?(?:mac|sound|audio))?\W*$", re.I), "unmute"),
+        (re.compile(r"^\W*(?:turn (?:on )?dark mode(?: on)?|dark mode on|switch to dark mode)\W*$", re.I), "dark_mode_on"),
+        (re.compile(r"^\W*(?:turn (?:off )?dark mode(?: off)?|dark mode off|light mode|switch to light mode)\W*$", re.I), "dark_mode_off"),
+        (re.compile(r"^\W*lock (?:the |my )?(?:screen|mac|laptop|computer)\W*$", re.I), "lock_screen")]
+_SCREENSHOT = re.compile(r"^\W*(?:take|grab|capture)\s+(?:a\s+)?screen\s?shot\W*$", re.I)
+_STATUS = re.compile(r"^\W*(?:(?:how much|what'?s (?:the|my))\s+battery(?:\s+(?:left|percentage|do i have))?|battery(?:\s+percentage)?)\W*$", re.I)
 _DONE = re.compile(r"^\W*mark\s+(?:to-?do\s+)?#?(\d+)\s+(?:as\s+)?done\W*$", re.I)
 # "open chrome and search for cheap flights", "search cricket score in chrome", "search lofi music on youtube".
 # Only when a browser or site is named: a plain "search X" wants a spoken answer, so it goes to the brain.
@@ -44,7 +63,20 @@ _WHATSAPP = [
 
 def route(text: str) -> Optional[str]:
     r = _route(text)
+    if isinstance(r, str) and r.startswith("ERROR:"):
+        return spoken_error(r)
     return r
+
+
+def spoken_error(out: str) -> str:
+    """A tool's "ERROR: SomeError: details (hint)" as a short sentence to say. The full text was already printed."""
+    body = re.sub(r"^ERROR:\s*(?:[A-Za-z_.]+(?:Error|Exception|Denied|Timeout)\w*:\s*)?", "", out).strip()
+    if "macOS blocked it" in body:
+        where = re.search(r"System Settings > ([^,]+?), then", body)
+        return (f"macOS blocked that. Allow Terminal in System Settings, {where.group(1)}, then restart me."
+                if where else "macOS blocked that. Run the doctor check to see which permission it needs.")
+    body = re.split(r"(?<=[.!?])\s", body)[0][:140].rstrip(".")
+    return f"That didn't work: {body}." if body else "That didn't work. The details are in the terminal."
 
 
 def _browser_search(text: str):
@@ -86,6 +118,20 @@ def _route(text: str) -> Optional[str]:
             return tools.active_window()
         if _WINDOWS.match(text):
             return tools.list_windows()
+        if m := _TIMER.match(text):
+            n, unit = next(g for g in m.groups()[0::2] if g), next(g for g in m.groups()[1::2] if g)
+            n = _WORDNUM.get(n.lower(), None) or float(n)
+            minutes = n * (60 if unit.lower().startswith("h") else 1 / 60 if unit.lower().startswith("s") else 1)
+            return tools.execute_tool("set_timer", {"minutes": minutes, "label": (m.group("label") or "").strip()})
+        if m := _ALARM.match(text):
+            return tools.execute_tool("set_timer", {"at": m.group("at")})
+        for pat, action in _SYS:
+            if pat.match(text):
+                return tools.execute_tool("system_control", {"action": action})
+        if _SCREENSHOT.match(text):
+            return tools.execute_tool("take_screenshot", {})
+        if _STATUS.match(text):
+            return tools.execute_tool("system_status", {})
         if m := _DONE.match(text):
             return phrasing.humanize("complete_todo", tools.complete_todo(int(m.group(1))))
         if _NEXT.match(text):
@@ -111,5 +157,7 @@ def _route(text: str) -> Optional[str]:
             except Exception:
                 return None   # not an app ("open my resume"): let the full agent work out what was meant
     except Exception as e:
-        return f"That didn't work: {e}"
+        print(f"  (fast route for {text[:60]!r} failed: {type(e).__name__}: {e})")
+        log.info("fast route failed for %r", text[:200], exc_info=True)
+        return spoken_error(f"ERROR: {type(e).__name__}: {e}" + tools.permission_hint(str(e)))
     return None

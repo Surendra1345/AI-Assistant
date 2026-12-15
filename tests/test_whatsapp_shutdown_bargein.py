@@ -319,9 +319,9 @@ def test_ill_remember_that_after_saving_is_fine(monkeypatch):
 
 def test_a_sent_whatsapp_is_not_called_a_false_claim():
     a = Agent(None)
-    a.turn_tools = {"whatsapp_send"}
+    a.turn_tools = a.turn_done = {"whatsapp_send"}
     assert not a._false_claim("Sent your message to Ramya.")
-    a.turn_tools = set()
+    a.turn_tools = a.turn_done = set()
     assert a._false_claim("I've sent the WhatsApp to Ramya.")
 
 

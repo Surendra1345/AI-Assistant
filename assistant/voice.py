@@ -376,6 +376,11 @@ class Voice:
     _BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|pause|enough|shut up|be quiet|quiet|cancel|listen|excuse me|"
                               r"no no|sorry|one (second|sec|minute|moment)|actually|jarvis)\b", re.I)
 
+    # "Uh, open Spotify" / "um what's the time" start with a filler but are plainly requests: keep them.
+    _ASK = re.compile(r"\b(what|what's|whats|who|where|when|why|how|which|open|play|pause|set|send|tell|show|check|search|"
+                      r"find|remind|turn|make|can|could|will|give|read|take|put|move|convert|start|close|quit|add|cancel|"
+                      r"mute|call|message|text|whatsapp|weather|timer|alarm|volume|next|skip)\b", re.I)
+
     _JUNK = re.compile(r"^\W*(thank you|thanks|thanks for watching|you|bye|okay|ok|yeah|yes|no|hmm+|uh+|um+|so|the|oh|ah|hi|hello)\W*$", re.I)
 
     @staticmethod
@@ -432,7 +437,7 @@ class Voice:
         words = text.split()
         if not words or self._JUNK.match(text):
             return "just a filler word, not a request"
-        if len(words) <= 4 and self._FILLER.match(text):
+        if len(words) <= 4 and self._FILLER.match(text) and not self._ASK.search(text):
             return "sounded like a remark, not a request"
         return None
 
@@ -445,7 +450,10 @@ class Voice:
         wake = config.WAKE_WORD.split("_")[-1].lower()
         words = re.findall(r"[a-z0-9']+", text.lower())
         for i, w in enumerate(words):
-            if difflib.SequenceMatcher(None, w, wake).ratio() >= 0.6:
+            # 0.75, not 0.6: at 0.6 the names "Ravi", "Arvind", "Travis" and "Davis" all counted as the wake word, so
+            # "send hi to Ravi" after the conversation had closed set Jarvis listening for a request that had just ended.
+            # Five letters or more for a near miss: "jars" scored 0.8 and woke it from "jars of honey".
+            if w == wake or (len(w) >= 5 and difflib.SequenceMatcher(None, w, wake).ratio() >= 0.75):
                 return " ".join(words[i + 1:])
         return None
 

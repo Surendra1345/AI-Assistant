@@ -58,7 +58,7 @@ class HealthCheck:
             print(f"✓ Microphone: {devs[0][1]} ready (permission confirmed)")
         except Exception as e:
             msg = str(e).lower()
-            if any(w in msg for w in ("permission", "access", "denied", "-50", "unanticipated host error")):
+            if any(w in msg for w in ("permission", "access", "denied", "-50", "unanticipated host error", "-9986")):
                 self.issues.append(
                     "❌ Microphone: permission denied (or blocked by macOS). "
                     "Open System Settings > Privacy & Security > Microphone, turn on Terminal (or Jarvis.app "
@@ -66,7 +66,12 @@ class HealthCheck:
                 )
                 self.ok = False
             else:
-                self.issues.append(f"⚠ Microphone: {e}")
+                self.issues.append(
+                    f"❌ Microphone: couldn't open it ({type(e).__name__}: {str(e)[:150]}). Check a microphone is "
+                    "connected and chosen in System Settings > Sound > Input, set INPUT_DEVICE in .env if you use an "
+                    "external one, then restart. 'python -m assistant.doctor' lists the devices it can see."
+                )
+                self.ok = False
 
     def _check_api_key(self):
         """API keys: Anthropic or Groq."""

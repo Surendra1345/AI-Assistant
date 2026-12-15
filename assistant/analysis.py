@@ -3,6 +3,7 @@ which have dropped, how each sector is doing, and (when asked where to invest) a
 reasons and the risks. Draws it all as a chart page and opens it on screen, so the spoken answer can stay short.
 Read-only: nothing here buys, sells or places anything."""
 import html
+import re
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -217,12 +218,12 @@ A low-cost index fund on the {html.escape(index_rows[0]['name'] if index_rows el
 </body></html>"""
 
 
-def _save_and_open(page: str, market: str) -> str:
+def _save_and_open(page: str, market: str, prefix: str = "market") -> str:
     folder = config.HOME / "charts"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"market-{market}-{time.strftime('%Y%m%d-%H%M%S')}.html"
+    path = folder / f"{prefix}-{market}-{time.strftime('%Y%m%d-%H%M%S')}.html"
     path.write_text(page, encoding="utf-8")
-    for old in sorted(folder.glob("market-*.html"))[:-20]:     # keep the last 20
+    for old in sorted(folder.glob(f"{prefix}-*.html"))[:-20]:     # keep the last 20
         try:
             old.unlink()
         except OSError:
@@ -236,6 +237,75 @@ def _save_and_open(page: str, market: str) -> str:
             except OSError:
                 pass
     return str(path)
+
+
+def _plain_chart(labels: list, series: dict, kind: str, w: int = 760, h: int = 320) -> str:
+    """A chart of plain numbers: grouped bars or lines, one colour per series, with a legend."""
+    pad_l, pad_b, pad_t, pad_r = 60, 46, 12, 16
+    vals = [v for s in series.values() for v in s]
+    lo, hi = min(0.0, min(vals)), max(0.0, max(vals))
+    hi = hi if hi > lo else lo + 1
+    pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
+    n = len(labels)
+
+    def y(v):
+        return pad_t + ph * (1 - (v - lo) / (hi - lo))
+
+    def num(v):
+        a = abs(v)
+        return f"{v / 1e6:.1f}M" if a >= 1e6 else f"{v / 1e3:.1f}k" if a >= 1e4 else f"{v:g}" if v == int(v) else f"{v:.1f}"
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img">']
+    for g in range(5):
+        v = lo + (hi - lo) * g / 4
+        out.append(f'<line x1="{pad_l}" x2="{pad_l + pw}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid"/>'
+                   f'<text x="{pad_l - 6}" y="{y(v) + 4:.1f}" class="ax" text-anchor="end">{num(v)}</text>')
+    step = max(1, n // 12)
+    slot = pw / n
+    for i, lab in enumerate(labels):
+        if i % step == 0:
+            out.append(f'<text x="{pad_l + slot * (i + 0.5):.1f}" y="{h - pad_b + 16}" class="ax" text-anchor="middle">'
+                       f'{html.escape(str(lab)[:12])}</text>')
+    names = list(series)
+    for k, name in enumerate(names):
+        col = _COLORS[k % len(_COLORS)]
+        v = series[name]
+        if kind == "line":
+            pts = " ".join(f"{pad_l + slot * (i + 0.5):.1f},{y(x):.1f}" for i, x in enumerate(v))
+            out.append(f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2.5"/>')
+        else:
+            bw = slot * 0.8 / len(names)
+            for i, x in enumerate(v):
+                x0 = pad_l + slot * i + slot * 0.1 + bw * k
+                top, bot = sorted((y(x), y(0)))
+                out.append(f'<rect x="{x0:.1f}" y="{top:.1f}" width="{bw:.1f}" height="{max(bot - top, 1):.1f}" fill="{col}"/>')
+    for k, name in enumerate(names if len(names) > 1 else []):
+        out.append(f'<text x="{pad_l + 140 * k}" y="{h - 6}" class="lbl" fill="{_COLORS[k % len(_COLORS)]}">'
+                   f'{html.escape(name[:18])}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def chart_from_data(title: str, labels: list, series: dict, kind: str = "bar") -> str:
+    """Draw any numbers as a chart page, save it and open it. Returns a short spoken summary."""
+    kind = "line" if kind == "line" else "bar"
+    rows = "".join(f"<tr><td>{html.escape(str(lab))}</td>" + "".join(f"<td>{series[s][i]:g}</td>" for s in series)
+                   + "</tr>" for i, lab in enumerate(labels))
+    head = "".join(f"<th>{html.escape(s)}</th>" for s in series)
+    page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{{font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:24px auto;max-width:820px;padding:0 16px;color:#1f2328;background:#fff}}
+h1{{font-size:22px}} .grid{{stroke:#eaeef2}} .ax{{font-size:11px;fill:#59636e}} .lbl{{font-size:12px;font-weight:600}}
+table{{border-collapse:collapse;margin-top:20px}} td,th{{padding:3px 12px;text-align:right;border-bottom:1px solid #eaeef2}} td:first-child,th:first-child{{text-align:left}}
+@media (prefers-color-scheme:dark){{body{{background:#0d1117;color:#e6edf3}} .grid{{stroke:#21262d}} .ax{{fill:#9198a1}} td,th{{border-color:#21262d}}}}
+</style></head><body><h1>{html.escape(title)}</h1>{_plain_chart(labels, series, kind)}
+<table><tr><th></th>{head}</tr>{rows}</table></body></html>"""
+    _save_and_open(page, re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "chart", prefix="chart")
+    bits = []
+    for name, v in series.items():
+        hi_i, lo_i = max(range(len(v)), key=v.__getitem__), min(range(len(v)), key=v.__getitem__)
+        bits.append(f"{name}: highest {labels[hi_i]} ({v[hi_i]:g}), lowest {labels[lo_i]} ({v[lo_i]:g}), total {sum(v):g}")
+    return f"Chart of {title} is on screen. " + "; ".join(bits) + "."
 
 
 @tool("market_analysis",

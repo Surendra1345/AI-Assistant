@@ -392,7 +392,8 @@ def test_all_models_rate_limited_for_long_means_unavailable(monkeypatch):
     calls = []
     a = Agent(None)
     orig = a._chat_openai
-    assert a.run("hi") == brain.NO_BRAIN_MSG or "reach" in a.run("hi")
+    out = a.run("hi")                 # says which limit and how long, not "can't reach any of my brains"
+    assert "Groq's free usage limit" in out and "5 minutes" in out
     brain._COOLDOWN.clear()
 
 

@@ -101,6 +101,9 @@ MORNING_BRIEF_AT = os.environ.get("MORNING_BRIEF_AT", "")
 
 # App actions
 BROWSER_APP = os.environ.get("BROWSER_APP", "Google Chrome")             # used for "open chrome and search ..."
+HOME_CITY = os.environ.get("HOME_CITY", "")              # weather when no place is named, e.g. Hyderabad
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")            # phone alerts through the free ntfy app; empty = off
+NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh")
 OPEN_CHARTS = os.environ.get("OPEN_CHARTS", "1")         # open market analysis charts on screen; 0 = just save them
 MARKET = os.environ.get("MARKET", "")                     # "india" or "us": which stock market "the market" means (default: India when DEFAULT_COUNTRY_CODE is 91)
 DEFAULT_COUNTRY_CODE = os.environ.get("DEFAULT_COUNTRY_CODE", "91")      # added to 10-digit Contacts numbers for WhatsApp
