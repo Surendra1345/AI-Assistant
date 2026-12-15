@@ -525,7 +525,7 @@ def _st():
 def test_barge_in_pauses_listens_then_stops_for_a_real_user(signals):
     import signal
     v = Voice()
-    v.transcribe, v.last_conf = (lambda a: ("stop talking", -0.2)), -0.2
+    v.transcribe, v.last_conf = (lambda a, **k: ("stop talking", -0.2)), -0.2
     p = _Proc()
     assert v._wait(p, _Stream(p, [_blk(0.02)] * 15 + [_blk(0.12)] * 10), _st()) is True
     assert p.dead and v.barge_text == "stop talking"
@@ -535,7 +535,7 @@ def test_barge_in_pauses_listens_then_stops_for_a_real_user(signals):
 def test_barge_in_false_alarm_resumes_the_sentence(signals):
     import signal
     v = Voice()
-    v.transcribe, v.last_conf = (lambda a: ("", -9.0)), -9.0               # it was just noise
+    v.transcribe, v.last_conf = (lambda a, **k: ("", -9.0)), -9.0               # it was just noise
     p = _Proc()
     assert v._wait(p, _Stream(p, [_blk(0.02)] * 15 + [_blk(0.12)] * 5), _st()) is False
     assert not p.dead and signals[0] == signal.SIGSTOP and signals[-1] == signal.SIGCONT   # nothing cut off
@@ -550,7 +550,7 @@ def test_its_own_voice_never_triggers_a_pause(signals):
 
 def test_barge_in_with_known_waveform_catches_a_short_word_in_a_pause(signals):
     v = Voice()
-    v.transcribe, v.last_conf = (lambda a: ("stop", -0.2)), -0.2
+    v.transcribe, v.last_conf = (lambda a, **k: ("stop", -0.2)), -0.2
     env = np.array([0.1] * 12 + [0.0] * 4 + [0.1] * 12)       # speech, a pause, speech
     p = _Proc(40)
     mic = [_blk(0.02)] * 12 + [_blk(0.001)] * 1 + [_blk(0.09)] * 4 + [_blk(0.02)] * 12     # user says "stop" in the pause
@@ -1058,18 +1058,21 @@ def test_hearing_itself_resumes_speech_and_becomes_less_jumpy(signals):
     import signal
     v = Voice()
     v.speaking_text = "Good afternoon. Nothing urgent today."
-    v.transcribe, v.last_conf = (lambda a: ("Good after.", -0.2)), -0.2  # the mic caught our own greeting
+    v.transcribe, v.last_conf = (lambda a, **k: ("Good after.", -0.2)), -0.2  # the mic caught our own greeting
     p = _Proc(); st = _st()
     assert v._wait(p, _Stream(p, [_blk(0.02)] * 15 + [_blk(0.12)] * 5), st) is False
     assert not p.dead and signals[-1] == signal.SIGCONT and st["boost"] > 1.0
 
 
 # ------------------------------------------------------------ speakers vs headphones, Enter to stop
-def test_speakers_turn_off_voice_interrupt_and_followups(monkeypatch):
+def test_talking_over_it_works_on_speakers_too_unless_turned_off(monkeypatch):
     v = Voice()
     monkeypatch.setattr(config, "BARGE_IN", "auto"); monkeypatch.setattr(config, "FOLLOWUP_SECONDS", -1)
     monkeypatch.setattr(v, "_audio", lambda: NS(query_devices=lambda kind=None: {"name": "MacBook Air Speakers"}))
-    assert v.using_speakers() and not v.barge_enabled() and v.followup_seconds() == 120
+    assert v.using_speakers() and v.barge_enabled() and v.followup_seconds() == 120
+    monkeypatch.setattr(config, "BARGE_IN", "0")
+    assert not v.barge_enabled()
+    monkeypatch.setattr(config, "BARGE_IN", "auto")
     monkeypatch.setattr(v, "_audio", lambda: NS(query_devices=lambda kind=None: {"name": "POCO Pods"}))
     assert not v.using_speakers() and v.barge_enabled() and v.followup_seconds() == 120
     monkeypatch.setattr(config, "BARGE_IN", "1"); monkeypatch.setattr(config, "FOLLOWUP_SECONDS", 5)

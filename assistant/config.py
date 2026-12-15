@@ -55,10 +55,13 @@ WAKE_THRESHOLD = float(os.environ.get("WAKE_THRESHOLD", "0.3"))
 INPUT_DEVICE = os.environ.get("INPUT_DEVICE", "auto")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")  # "small.en" is more accurate but slower
 WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en") or None
+# How many guesses Whisper weighs for each word. 1 is fastest; 5 (its own default) catches noticeably more names and
+# short words ("WhatsApp", "Ramya") for a fraction of a second more on a short request.
+WHISPER_BEAM = max(1, int(os.environ.get("WHISPER_BEAM", "5") or 5))
 # Speech output: "piper" = natural neural voice (offline, downloaded to ~/Assistant/voices), "say" = macOS voice
 TTS_ENGINE = os.environ.get("TTS_ENGINE", "piper")
 PIPER_MODEL = os.environ.get("PIPER_MODEL", str(HOME / "voices" / "en_US-ryan-medium.onnx"))
-BARGE_IN = os.environ.get("BARGE_IN", "auto")             # talk over it to interrupt: auto = only with headphones (speakers make it hear itself), 1 = always, 0 = never
+BARGE_IN = os.environ.get("BARGE_IN", "auto")             # talk over it to interrupt (speakers too: it pauses and checks it isn't its own voice); 0 = never
 # Where Whisper runs. "auto" = the CPU (int8): reliable and fast enough on Apple Silicon. "mps" = the Apple GPU,
 # which CTranslate2 itself calls experimental; if it ever gives no words for clear speech, Jarvis switches to the CPU.
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")

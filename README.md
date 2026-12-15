@@ -51,7 +51,7 @@ Mail tools go through the Mail app, and check every account you've added there â
 | "Every morning at 8, tell me the news and the markets" | Saved as a scheduled message: at 8 Jarvis does it and tells you, on his own |
 | "What have you scheduled?" / "Stop scheduled message 2" | Lists or stops scheduled messages |
 
-Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "quit" or "exit" stops the program. Pressing Enter also skips the wake word for one request.
+Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "shut down", "quit" or "exit" stops the program (it says "Shutting down" first). Talk over it to interrupt it, with headphones or the laptop speakers: it pauses, checks it isn't hearing its own voice, and stops for good only for your words. Pressing Enter also skips the wake word for one request.
 
 ## How a request flows (the central brain)
 
@@ -151,6 +151,8 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `WHISPER_DEVICE` | `auto` | `auto` = CPU (reliable). `mps` = Apple GPU, which CTranslate2 calls experimental; Jarvis switches back to the CPU if it gives no words for clear speech |
 | `MIC_THRESHOLD` | empty | How loud a sound must be to count as you starting to talk; empty = automatic (just above the room's noise, at most `MIC_THRESHOLD_CAP`, 0.012). Lower it if Jarvis says your speech is too quiet |
 | `FOLLOWUP_MIN_CONFIDENCE` | `-1.1` | How sure Whisper must be to accept a follow-up without the wake word |
+| `WHISPER_BEAM` | `5` | How many guesses Whisper weighs per word: 5 catches more names and short words, 1 is a little faster |
+| `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. `0` turns it off (Enter still stops it) |
 | `SINGLE_INSTANCE` | `1` | Starting Jarvis stops an older copy that is still running |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
