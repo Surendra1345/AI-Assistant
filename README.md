@@ -1,6 +1,6 @@
 # Mac Assistant ("Jarvis")
 
-A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 51 tools — mail, files, notes, reminders, research, markets, code, apps, music.
+A private, voice-driven personal assistant for your Mac, in the spirit of Tony Stark's JARVIS: calm, capable, briefly witty, and it acts on your behalf with 68 tools — mail, calendar, timers, weather, files, notes, reminders, research, markets, charts, code, apps, music, system controls, clipboard, screenshots, directions and alerts to your phone.
 
 **Local on your Mac:** wake word, speech-to-text (Whisper), speech output (Piper / ElevenLabs / macOS `say`), files, notes, reminders.
 **Cloud:** only the *text* of your requests and tool results goes to Claude (or Groq) for planning. Your audio never leaves the Mac.
@@ -17,6 +17,10 @@ A private, voice-driven personal assistant for your Mac, in the spirit of Tony S
 On startup it runs a quick health check (microphone, API key, Mail permission, Whisper model, Ollama) and tells you exactly what to fix if something's missing, instead of failing silently later. `--text` mode skips the microphone/Whisper checks, since it never uses either.
 
 For a deeper check that actually calls each configured model and starts the phone server for a moment (useful after changing `.env`, or if something's not working and you're not sure what), run `python -m assistant --health-check` - it runs the normal checks plus those, prints everything it found, and exits without starting the assistant. Add `--debug` to any run (including `--health-check`) to also print INFO/DEBUG log lines to the console instead of only warnings and errors; everything is written to the log file either way.
+
+**Doctor:** `python -m assistant.doctor` (or `python -m assistant --doctor`) checks everything Jarvis needs on this Mac and prints a ✓, ! or ✗ for each, with the exact fix: Python packages, `.env`, the microphone (it records half a second), Whisper, your Groq key and its live limits, Claude and Ollama, the voices, every macOS permission (Contacts, Accessibility, Automation for System Events, Calendar, Mail and Music, Screen Recording), WhatsApp, and phone alerts. It may open Calendar, Mail and Music once so macOS can ask. `--quick` skips Whisper and the live AI calls.
+
+**When something fails, you see the real error.** Jarvis says a short sentence ("Groq refused my API key. Check the key in your .env file", "macOS blocked that. Allow Terminal in System Settings, Privacy & Security > Accessibility, then restart me") and the terminal prints the error itself, for example `(groq (openai/gpt-oss-120b) failed: HTTP 401: {"error":...})` or `(tool calendar_events failed: ...)`. The full traceback goes to `~/Assistant/assistant.log`. Jarvis keeps running either way.
 
 ### Using Gmail
 
@@ -52,6 +56,18 @@ Mail tools go through the Mail app, and check every account you've added there �
 | "Which one should I invest in?" | Same analysis, plus two or three companies that are growing steadily, each with its reason and its risk, and the index-fund option. Read-only: it never buys or sells |
 | "Every morning at 8, tell me the news and the markets" | Saved as a scheduled message: at 8 Jarvis does it and tells you, on his own |
 | "What have you scheduled?" / "Stop scheduled message 2" | Lists or stops scheduled messages |
+| "Set a timer for 10 minutes" / "Wake me up at 6:30" / "How much time is left?" | Timers and alarms, instantly and with no AI call; a sound and a notification when they ring |
+| "What's on my calendar tomorrow?" / "Put a meeting with Ravi at 3 tomorrow on my calendar" | Reads the Calendar app; adding an event asks first |
+| "What's the weather?" / "Will it rain tomorrow in Bangalore?" | Live forecast (Open-Meteo, free, no key). Set `HOME_CITY` so you don't have to name it |
+| "Convert 50 dollars to rupees" / "5 miles in km" / "40 degrees in Fahrenheit" | Units, temperatures and live currency rates |
+| "Make a chart of rent 12000, food 6000, travel 3000" | A bar or line chart of any numbers, opened on screen, with the highest, lowest and total |
+| "Mute" / "Volume up" / "Dark mode on" / "Lock my Mac" / "Battery?" | System controls and status |
+| "What did I copy?" / "Copy that" / "Take a screenshot" | Clipboard and screenshots |
+| "Type I'll be there in 5 minutes" | Types into the app in front (asks first) |
+| "Move my resume to Documents" | Moves a file inside your home folder (asks first, never overwrites) |
+| "How do I get to Hitech City?" | Opens directions in Maps |
+| "Send this to my phone" | A push alert through the free ntfy app (optional, see `NTFY_TOPIC`) |
+| "Book me an Uber" | Says plainly it can't, and offers the nearest thing it can (directions in Maps) |
 
 Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "shut down", "quit" or "exit" stops the program (it says "Shutting down" first). Talk over it to interrupt it, with headphones or the laptop speakers: it pauses, checks it isn't hearing its own voice, and stops for good only for your words. Pressing Enter also skips the wake word for one request.
 
@@ -130,7 +146,10 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 source .venv/bin/activate
 pytest                 # everything: confirmation parsing, phone auth, model fallback, tool safety, voice logic, etc.
 pytest tests/test_confirm.py -v     # one file, verbose
+pytest -s tests/test_realistic_conversations.py tests/test_faults.py   # the realistic and break-everything runs, with their tables
 ```
+
+The realistic run talks to Jarvis the way people do (Indian English, "uh", "okay okay", words said twice, follow-ups without the wake word, changing your mind, two asks at once), and says every turn 11 messier ways too: 800 turns. The fault run breaks one thing at a time (no internet, every Groq error, macOS permission denied, commands missing or hanging, Yahoo down, Contacts and WhatsApp problems, Whisper nonsense, no microphone), runs long sessions and voice plus phone at once, and checks Jarvis always answers. The latest run, with every error it hit and its fix, is in `docs/test-run-2026-12-15.txt`.
 
 Tests mock the microphone, model APIs, and AppleScript calls, so the full suite runs on any machine - a Mac is only needed for the real assistant, not for `pytest`.
 
@@ -156,6 +175,9 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `WHISPER_BEAM` | `5` | How many guesses Whisper weighs per word: 5 catches more names and short words, 1 is a little faster |
 | `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. "Stop", "wait" or "hold on" always work. `0` turns it off (Enter still stops it) |
 | `BARGE_WAKE` | `1` | Saying the wake word while Jarvis talks always stops it and it listens for what you say next. `0` turns that off |
+| `HOME_CITY` | empty | Your city, for "what's the weather" with no place named |
+| `NTFY_TOPIC` | empty | Turns on alerts to your phone: install the free ntfy app, subscribe to this topic (make it long and random) |
+| `NTFY_SERVER` | `https://ntfy.sh` | Your own ntfy server, if you run one |
 | `OPEN_CHARTS` | `1` | Open market analysis charts on screen. `0` just saves them in `~/Assistant/charts` |
 | `MARKET` | auto | Which stock market "the market" means: `india` or `us`. Defaults to India when `DEFAULT_COUNTRY_CODE` is 91 |
 | `SINGLE_INSTANCE` | `1` | Starting Jarvis stops an older copy that is still running |
@@ -177,7 +199,9 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 
 ## Known limits
 
-- No calendar or Messages integration yet; the tool pattern in `assistant/tools.py` makes adding them a small function each.
+- No Messages (iMessage) integration yet; the tool pattern in `assistant/tools.py` makes adding it a small function.
+- Groq's free plan allows about 8,000 tokens a minute and 200,000 a day. One AI request costs about 3,000 to 5,000, so that's one or two a minute and roughly 40 to 60 a day; simple commands (time, timers, music, volume, mute, lists) use no AI at all. When the limit is hit Jarvis says how long to wait. A paid Groq key, an Anthropic key or Ollama removes the limit.
+- It can't book cabs, order food, pay, or see the camera. It says so and offers the nearest thing it can do.
 - Reminders live in this assistant's own list, not the Apple Reminders app.
 - The `Jarvis.app` packaging (above) is alias-mode: convenient for permission branding on this one machine, not a distributable/movable app.
 

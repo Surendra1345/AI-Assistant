@@ -8,7 +8,7 @@ import time
 
 from datetime import datetime, timedelta
 
-from . import config, finance, lifecycle, logging_config, macos, router, scheduler, store, tools  # noqa: F401 (finance registers its tools)
+from . import config, everyday, finance, lifecycle, logging_config, macos, router, scheduler, store, tools  # noqa: F401 (finance registers its tools)
 from .brain import Agent
 from .core import DISMISS, QUICK_APPROVAL, QUIT, STOP_WORDS, Jarvis, Request, run_scheduled  # noqa: F401 (re-exported)
 from .health import HealthCheck
@@ -34,7 +34,13 @@ def build(voice=None, shutdown=None):
             voice.speak(f"{title}. {message}")
         else:
             print(f"\n[{title}] {message}")
+        if everyday.phone_alerts_on():          # opt-in: NTFY_TOPIC in .env sends the same alert to the phone
+            try:
+                everyday.push_to_phone(title, message)
+            except Exception as e:
+                print(f"(phone alert failed: {e})")
 
+    tools.SERVICES.notify = notify
     approvals = Approvals(notify)
     tools.SERVICES.approvals = approvals
     tools.SERVICES.tasks = TaskManager(lambda tid, cancel: Agent(client, tid, cancel), notify)
@@ -60,7 +66,10 @@ def text_confirm(description: str) -> bool:
 ACKS = {"web_search": "Searching now.", "news_search": "Checking the latest news.", "fetch_page": "Reading that page.",
         "market_movers": "Scanning the markets.", "stock_quote": "Pulling the prices.", "investment_scenario": "Running the numbers.",
         "find_files": "Looking for it.", "read_file": "Reading it now.", "organize_plan": "Taking a look at the folder.",
-        "start_background_task": "On it.", "check_mail": "Checking your mail.", "read_email": "Opening that email."}
+        "start_background_task": "On it.", "check_mail": "Checking your mail.", "read_email": "Opening that email.",
+        "market_analysis": "Analysing the market.", "get_weather": "Checking the weather.",
+        "calendar_events": "Checking your calendar.", "search_mail": "Searching your mail.",
+        "_rate_wait": "One moment, Groq's free plan wants me to slow down."}
 
 
 def make_ack(voice):
@@ -119,7 +128,12 @@ def main():
     ap.add_argument("--debug", action="store_true", help="verbose logging to the console (everything still goes to the log file either way)")
     ap.add_argument("--health-check", action="store_true",
                      help="run full diagnostics (mic, models, mail, phone server) and exit, instead of starting the assistant")
+    ap.add_argument("--doctor", action="store_true",
+                    help="check the mic, Whisper, Groq, voices and macOS permissions, say what to fix, and exit")
     args = ap.parse_args()
+    if args.doctor:
+        from . import doctor
+        sys.exit(doctor.main([]))
 
     # Health checks need to know which mode we're in before they run, so --text never requires a
     # working mic/Whisper model just to start (it was unconditionally checking both beforehand).

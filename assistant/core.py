@@ -47,6 +47,23 @@ QUIT = re.compile(r"\W*(?:(?:hey\W+)?(?:" + _NAME + r")\W+)?(?:(?:please|okay|ok
                   r")(?:\W+(?:" + _NAME + r"|now|please|completely|for (?:now|today)|then))*\W*", re.I)
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
+# How people actually talk: "uh, open Spotify", "okay okay set a timer", "Jarvis, can you open Chrome please",
+# "wait wait". Whisper writes all of that down, and the quick checks below (quit, stop, the fast routes) only
+# know the clean form, so "uh shut down" went to the AI and "uh open Spotify" cost an AI call.
+_LEAD = re.compile(r"^(?:\W*\b(?:uh+|um+|umm+|mm+|hmm+|er+|ah+|so|okay|ok|alright|hey|hi|hello|yeah|yes|actually|"
+                   r"listen|just|please|kindly|can you|could you|would you|will you|can u|" + _NAME + r")\b)+\W*", re.I)
+_TAIL = re.compile(r"(?:\W+\b(?:please|na|yaar|man|bro|now|for me|" + _NAME + r")\b)+\W*$", re.I)
+_REPEAT = re.compile(r"\b([A-Za-z]+(?:'[a-z]+)?)(?:\W+\1\b)+", re.I)
+
+
+def tidy(text: str) -> str:
+    """The request without spoken padding: leading fillers and wake words, words said twice, a trailing please.
+    Returns the original if nothing would be left ("okay", "yeah"), so short answers keep their meaning."""
+    t = re.sub(r"\s*\b(?:uh+|um+|umm+|er+)\b,?", "", (text or "").strip(), flags=re.I)     # "a timer for uh 10 minutes"
+    t = _REPEAT.sub(r"\1", t)
+    t = _TAIL.sub("", _LEAD.sub("", t)).strip()
+    return t if re.search(r"[A-Za-z0-9]", t) else (text or "").strip()
+
 SOURCES = ("voice", "text", "phone")
 LOCAL = ("voice", "text")
 
@@ -94,8 +111,20 @@ class Jarvis:
     # ------------------------------------------------------------ handling
 
     def handle(self, req: Request) -> Reply:
+        """Never raises: whatever breaks, the user hears a short sentence about it and Jarvis keeps running, and the
+        real error is printed in the terminal and written, with its traceback, to ~/Assistant/assistant.log."""
+        try:
+            return self._handle(req)
+        except Exception as e:
+            detail = " ".join(f"{type(e).__name__}: {e}".split())[:300]
+            print(f"  (handling {req.text[:60]!r} failed: {detail})")
+            log.error("handling %r failed", req.text[:200], exc_info=True)
+            return Reply(f"Sorry, that broke on my side: {detail[:120]}. I'm still here, so try again.", "error")
+
+    def _handle(self, req: Request) -> Reply:
         with self._lock:
-            route = self.decide(req.text, req.source)
+            clean = tidy(req.text)
+            route = self.decide(clean, req.source)
             if route == "empty":
                 return Reply("", "empty")
             if route == "approval":
@@ -114,7 +143,7 @@ class Jarvis:
                 # nobody may be listening (otherwise the phone just waits and times out).
                 self.approvals.interactive_confirm = ask
             try:
-                fast = router.route(req.text)
+                fast = router.route(clean)
                 if fast is not None:
                     log.info("route=fast source=%s", req.source)
                     return Reply(fast, "fast")
@@ -128,7 +157,7 @@ class Jarvis:
             # Approvals for background tasks are voice/local-input only: a phone on the same Wi-Fi (even
             # with a valid token) must not be able to approve a parked risky action by typing "approve 3".
             return "Approvals can only be given by voice or by typing directly on the Mac, not over the phone connection."
-        m = QUICK_APPROVAL.match(req.text)
+        m = QUICK_APPROVAL.match(tidy(req.text))
         ok = self.approvals.resolve(int(m.group(2)), m.group(1).lower() == "approve")
         return "Done." if ok else "There's no pending approval with that number."
 

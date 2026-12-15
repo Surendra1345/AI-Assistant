@@ -24,6 +24,7 @@ log = logging.getLogger("tools")
 class Services:
     approvals = None   # safety.Approvals
     tasks = None       # tasks.TaskManager
+    notify = None      # main.notify: pop-up plus spoken, for timers and alarms
 
 
 SERVICES = Services()
@@ -65,6 +66,16 @@ class NeedsInfo(Exception):
     Its message goes back as-is, as a question, and nothing is done - no approval is even asked."""
 
 
+class Question(str):
+    """A tool's answer that is a question back to the user (from NeedsInfo): nothing was done."""
+
+
+def did_nothing(out: str) -> bool:
+    """True when a tool's answer means nothing happened: an error, a refusal, a question, a 'no'."""
+    return isinstance(out, Question) or out.startswith(("ERROR", "Blocked", "The user did not approve")) or (
+        bool(re.match(r"(I couldn't|I can't|Couldn't|Can't|There's no|No such|Nothing to)\b", out)))
+
+
 def tool(name: str, description: str, properties: dict, required: list[str] = (),
          risky: bool = False, describe: Optional[Callable[[dict], str]] = None, foreground_only: bool = False,
          prepare: Optional[Callable[[dict], dict]] = None):
@@ -104,16 +115,43 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
         out = spec["fn"](**{k: v for k, v in args.items() if v is not None})  # models sometimes send null for skipped options
         out = out if isinstance(out, str) else json.dumps(out, default=str)
         result = guard.redact(out)
+        if result.startswith("ERROR"):         # the tool reported its own failure: show it too, never hide it
+            print(f"  (tool {name} failed: {' '.join(result.split())[:300]})")
+            log.info("tool %s reported: %s", name, result[:500])
         if spec["risky"]:
             log.info("risky action done: tool=%s task=%s request=%r result=%r", name, task_id, description, result[:300])
         return result
     except NeedsInfo as e:   # not an error: a question back to the user, and nothing was done
-        return str(e)
+        return Question(str(e))
     except Exception as e:  # tool errors go back to the model so it can adapt
         if spec["risky"]:
             log.warning("risky action failed: tool=%s task=%s request=%r error=%s: %s",
                         name, task_id, description, type(e).__name__, e)
-        return f"ERROR: {type(e).__name__}: {e}"
+        # Never hidden: one line in the terminal, and the full traceback in ~/Assistant/assistant.log.
+        detail = " ".join(f"{type(e).__name__}: {e}".split())[:400]
+        print(f"  (tool {name} failed: {detail})")
+        log.info("tool %s failed with args %r", name, {k: str(v)[:80] for k, v in (args or {}).items()}, exc_info=True)
+        return f"ERROR: {detail}" + permission_hint(str(e))
+
+
+_DENIED = re.compile(r"not (?:allowed|authori[sz]ed|permitted)|-1743|-1719|-25211|assistive access|"
+                     r"operation not permitted|access (?:is )?denied|permission denied", re.I)
+
+
+def permission_hint(error: str) -> str:
+    """When macOS refused, say where the switch is, so the spoken answer can tell them exactly what to do."""
+    if not _DENIED.search(error or ""):
+        return ""
+    if re.search(r"-1719|-25211|assistive|keystroke", error, re.I):
+        where = "Privacy & Security > Accessibility"
+    elif re.search(r"-1743|apple ?events|automation", error, re.I):
+        where = "Privacy & Security > Automation"
+    elif re.search(r"screen ?capture|screen recording", error, re.I):
+        where = "Privacy & Security > Screen Recording"
+    else:
+        where = "Privacy & Security (Files and Folders, or Full Disk Access)"
+    return (f" (macOS blocked it. Tell the user to allow Terminal in System Settings > {where}, then restart Jarvis. "
+            f"'python -m assistant.doctor' checks all of these.)")
 
 
 def _clip(text: str, n: int = 6000) -> str:
@@ -247,8 +285,20 @@ def list_memories() -> str:
     return "\n".join(f"#{r['id']} {r['fact']}" for r in rows) or "Nothing remembered yet."
 
 
-def memory_block() -> str:
-    rows = store.query("SELECT id, fact FROM memories ORDER BY id DESC LIMIT 40")
+def memory_block(limit: int = 40, query: str = "") -> str:
+    """Remembered facts for the prompt: the newest `limit`, plus (with a query) older ones that share a word with
+    it, so "message Ramya" still brings in who Ramya is when she was remembered long ago."""
+    rows = store.query("SELECT id, fact FROM memories ORDER BY id DESC LIMIT ?", (limit,))
+    words = {w for w in re.findall(r"[a-z]{4,}", (query or "").lower())} - {"what", "with", "that", "this", "send", "tell",
+                                                                            "from", "about", "have", "there", "please"}
+    if words and len(rows) == limit:
+        seen = {r["id"] for r in rows}
+        for r in store.query("SELECT id, fact FROM memories ORDER BY id DESC LIMIT 500"):
+            if r["id"] not in seen and words & set(re.findall(r"[a-z]{4,}", r["fact"].lower())):
+                rows.append(r)
+                if len(rows) >= limit + 6:
+                    break
+        rows.sort(key=lambda r: r["id"], reverse=True)
     return "\n".join(f"- {r['fact']}" for r in reversed(rows))
 
 
@@ -1005,3 +1055,4 @@ from . import finance  # noqa: E402,F401  (registers calculate, stock_quote, mar
 from . import analysis   # noqa: E402,F401  (registers market_analysis)
 from . import apps       # noqa: E402,F401  (registers browser_search, whatsapp_send)
 from . import scheduler  # noqa: E402,F401  (registers schedule_message, list_scheduled, cancel_scheduled)
+from . import everyday   # noqa: E402,F401  (timers, calendar, weather, convert, system, clipboard, screenshots, typing, directions, files, charts, phone)
