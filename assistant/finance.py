@@ -4,6 +4,7 @@ import ast
 import math
 import operator
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
@@ -70,12 +71,26 @@ def calculate(expression: str) -> str:
 
 # ---------------------------------------------------------------- market data
 
-_HDR = {"User-Agent": "Mozilla/5.0 (personal-assistant)"}
+# A plain browser User-Agent: Yahoo answers odd ones with 429 "Too Many Requests" far more often.
+_HDR = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                      "Chrome/124.0 Safari/537.36", "Accept": "application/json"}
+_HOSTS = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")   # the second is tried when the first refuses
 US_WATCH = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "AMD", "NFLX", "JPM", "V", "WMT",
             "XOM", "LLY", "ORCL", "CRM", "INTC", "ADBE", "DIS", "BA", "PYPL", "UBER", "PLTR"]
 INDIA_WATCH = ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS", "SBIN.NS", "BHARTIARTL.NS", "ITC.NS",
-               "LT.NS", "KOTAKBANK.NS", "AXISBANK.NS", "WIPRO.NS", "TATAMOTORS.NS", "ADANIENT.NS", "MARUTI.NS",
-               "SUNPHARMA.NS", "HCLTECH.NS", "BAJFINANCE.NS", "TATASTEEL.NS", "ZOMATO.NS"]
+               "LT.NS", "KOTAKBANK.NS", "AXISBANK.NS", "WIPRO.NS", "TMPV.NS", "ADANIENT.NS", "MARUTI.NS",
+               "SUNPHARMA.NS", "HCLTECH.NS", "BAJFINANCE.NS", "TATASTEEL.NS", "ETERNAL.NS"]
+# Tickers that changed: Tata Motors' passenger-car business trades as TMPV since the 2025 demerger, Zomato as ETERNAL.
+_RENAMED = {"TATAMOTORS.NS": "TMPV.NS", "TATAMOTORS.BO": "TMPV.BO", "TATAMOTORS": "TMPV.NS",
+            "ZOMATO.NS": "ETERNAL.NS", "ZOMATO.BO": "ETERNAL.BO", "ZOMATO": "ETERNAL.NS"}
+# Spoken names Yahoo's search gets wrong or slowly ("nifty" alone can come back as some fund).
+_ALIASES = {"s&p 500": "^GSPC", "s and p 500": "^GSPC", "s&p": "^GSPC", "sp500": "^GSPC", "s&p500": "^GSPC",
+            "nasdaq": "^IXIC", "nasdaq composite": "^IXIC", "dow": "^DJI", "dow jones": "^DJI",
+            "nifty": "^NSEI", "nifty 50": "^NSEI", "nifty fifty": "^NSEI", "sensex": "^BSESN", "bse sensex": "^BSESN",
+            "bank nifty": "^NSEBANK", "nifty bank": "^NSEBANK", "india vix": "^INDIAVIX",
+            "bitcoin": "BTC-USD", "ethereum": "ETH-USD", "gold": "GC=F", "silver": "SI=F", "crude oil": "CL=F",
+            "oil": "CL=F", "dollar to rupee": "INR=X", "usd inr": "INR=X", "rupee": "INR=X",
+            "tata motors": "TMPV.NS", "zomato": "ETERNAL.NS", "eternal": "ETERNAL.NS"}
 _RANGES = {"1d": ("5d", "1d"), "1w": ("1mo", "1d"), "1m": ("1mo", "1d"), "3m": ("3mo", "1d"), "6m": ("6mo", "1d"),
            "1y": ("1y", "1d"), "5y": ("5y", "1wk")}
 # Market indices, for context on the overall market rather than just individual companies.
@@ -84,60 +99,145 @@ US_INDEX = ("^GSPC", "^IXIC")     # S&P 500, Nasdaq Composite
 INDIA_INDEX = ("^NSEI", "^BSESN")  # Nifty 50, Sensex
 
 
+def _market() -> str:
+    """The user's home market: MARKET in .env, else India when phone numbers default to +91."""
+    from . import config
+    m = (getattr(config, "MARKET", "") or "").strip().lower()
+    if m in ("us", "india"):
+        return m
+    return "india" if str(getattr(config, "DEFAULT_COUNTRY_CODE", "")) == "91" else "us"
+
+
 def _get_json(url: str, params: Optional[dict] = None) -> dict:
-    r = http_get_with_retry(url, params=params, headers=_HDR, timeout=15)
-    return r.json()
+    """GET Yahoo JSON, trying the second Yahoo host when the first refuses (429, 401, 5xx or no connection)."""
+    last: Exception = RuntimeError("no market data host tried")
+    for host in _HOSTS:
+        try:
+            r = http_get_with_retry(re.sub(r"query[12]\.finance\.yahoo\.com", host, url), params=params,
+                                    headers=_HDR, timeout=15)
+            return r.json()
+        except Exception as e:
+            last = e
+    raise last
+
+
+def _search(name: str) -> list:
+    params = {"q": name, "quotesCount": 6, "newsCount": 0}
+    if _market() == "india":
+        params.update({"region": "IN", "lang": "en-IN"})
+    return [q for q in _get_json("https://query1.finance.yahoo.com/v1/finance/search", params).get("quotes", [])
+            if q.get("symbol") and q.get("quoteType") in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY", "MUTUALFUND", "FUTURE", "CURRENCY")]
 
 
 def _resolve(name: str) -> str:
-    """'tesla' -> 'TSLA'. Tickers (AAPL, RELIANCE.NS) pass straight through."""
-    name = name.strip()
-    if re.fullmatch(r"[A-Z0-9.\-^=]{1,12}", name):
+    """'tesla' -> 'TSLA', 'nifty' -> '^NSEI', 'TCS' -> 'TCS.NS' for a user in India. Full tickers pass through."""
+    name = name.strip().strip(".?!")
+    key = re.sub(r"\s+", " ", name.lower())
+    if key in _ALIASES:
+        return _ALIASES[key]
+    if name.upper() in _RENAMED:
+        return _RENAMED[name.upper()]
+    if re.fullmatch(r"[A-Z0-9.\-^=&]{1,15}", name):
+        if any(c in name for c in ".^=-") or _market() != "india":
+            return name
+        # A bare ticker said by someone in India ("TCS", "INFY") almost always means the NSE listing,
+        # not the US one with the same letters (TCS on its own is an American shop).
+        try:
+            syms = [q["symbol"] for q in _search(name)]
+        except Exception:
+            return name
+        for want in (name + ".NS", name + ".BO"):
+            if want in syms:
+                return want
         return name
-    quotes = _get_json("https://query1.finance.yahoo.com/v1/finance/search", {"q": name, "quotesCount": 5}).get("quotes", [])
-    for q in quotes:
-        if q.get("quoteType") in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY") and q.get("symbol"):
-            return q["symbol"]
-    raise ValueError(f"No stock found for '{name}'.")
+    quotes = _search(name)
+    if not quotes:
+        raise ValueError(f"I couldn't find a stock or index called '{name}'.")
+    first = quotes[0]["symbol"]
+    if first.endswith(".BO") and first[:-3] + ".NS" in {q["symbol"] for q in quotes}:
+        return first[:-3] + ".NS"          # same company on both Indian exchanges: the NSE price is the one quoted
+    return first
 
 
 def _history(symbol: str, rng: str = "3mo", interval: str = "1d") -> dict:
     j = _get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}", {"range": rng, "interval": interval})
-    res = (j.get("chart", {}).get("result") or [None])[0]
+    err = (j.get("chart") or {}).get("error")
+    res = ((j.get("chart") or {}).get("result") or [None])[0]
     if not res:
-        raise ValueError(f"No market data for {symbol}.")
-    closes = [c for c in res["indicators"]["quote"][0].get("close", []) if c is not None]
+        why = (err or {}).get("description") if isinstance(err, dict) else ""
+        raise ValueError(f"No market data for {symbol}" + (f" ({why})." if why else "."))
+    raw = res["indicators"]["quote"][0].get("close", []) or []
+    stamps = res.get("timestamp") or []
+    pairs = [(stamps[i] if i < len(stamps) else None, c) for i, c in enumerate(raw) if c is not None]
+    closes = [c for _, c in pairs]
     if len(closes) < 2:
         raise ValueError(f"Not enough price history for {symbol}.")
     m = res.get("meta", {})
     return {"symbol": m.get("symbol", symbol), "name": m.get("shortName") or m.get("longName") or symbol,
-            "currency": m.get("currency", ""), "price": m.get("regularMarketPrice") or closes[-1], "closes": closes}
+            "currency": m.get("currency", ""), "price": m.get("regularMarketPrice") or closes[-1], "closes": closes,
+            "last_bar": pairs[-1][0], "time": m.get("regularMarketTime"), "offset": m.get("gmtoffset") or 0,
+            "tz": m.get("timezone") or "", "period": (m.get("currentTradingPeriod") or {}).get("regular") or {}}
 
 
 def _pct(a: float, b: float) -> float:
     return (a / b - 1) * 100
 
 
+def _day(ts, offset) -> int:
+    return int((ts + offset) // 86400)
+
+
+def _previous_close(h: dict) -> float:
+    """The close to measure "today" against. The last daily bar is usually today's own (its close IS the live
+    price), but not always: before the open, or when Yahoo hasn't added today's bar yet, the last bar is
+    yesterday's. Comparing against the wrong one gave a "today" move of about 0% for everything."""
+    c, p = h["closes"], h["price"]
+    if h.get("last_bar") and h.get("time"):
+        same_day = _day(h["last_bar"], h["offset"]) >= _day(h["time"], h["offset"])
+        return c[-2] if same_day else c[-1]
+    return c[-2] if abs(c[-1] - p) < 1e-9 or len(c) < 2 else c[-1]
+
+
+def _when(h: dict) -> str:
+    """'live, Dec 15 2:05 PM IST' or 'market closed, last trade Dec 12 3:30 PM IST', so a weekend price
+    is never passed off as today's."""
+    t = h.get("time")
+    if not t:
+        return ""
+    from datetime import datetime, timezone
+    local = datetime.fromtimestamp(t + h.get("offset", 0), tz=timezone.utc)
+    stamp = local.strftime("%b %d %I:%M %p").replace(" 0", " ") + (f" {h['tz']}" if h.get("tz") else "")
+    per, now = h.get("period") or {}, time.time()
+    if per.get("start") and per.get("end") and per["start"] <= now <= per["end"] and now - t < 1800:
+        return f"live, {stamp}"
+    return f"market closed, last trade {stamp}"
+
+
 def _summary(h: dict) -> dict:
     c, p = h["closes"], h["price"]
-    prev = c[-2] if abs(c[-1] - p) < 1e-9 or len(c) < 2 else c[-1]
     ma20 = sum(c[-20:]) / len(c[-20:])
     return {"symbol": h["symbol"], "name": h["name"], "cur": h["currency"], "price": p,
-            "day": _pct(p, prev), "week": _pct(p, c[-6]) if len(c) > 5 else None,
-            "month": _pct(p, c[-21]) if len(c) > 20 else _pct(p, c[0]), "above_ma20": p > ma20}
+            "day": _pct(p, _previous_close(h)), "week": _pct(p, c[-6]) if len(c) > 5 else None,
+            "month": _pct(p, c[-21]) if len(c) > 20 else _pct(p, c[0]), "above_ma20": p > ma20, "when": _when(h)}
 
 
 def _line(s: dict) -> str:
     wk = f", 1w {s['week']:+.1f}%" if s["week"] is not None else ""
     trend = "above" if s["above_ma20"] else "below"
-    return f"{s['name']} ({s['symbol']}): {s['price']:,.2f} {s['cur']}, today {s['day']:+.1f}%{wk}, 1m {s['month']:+.1f}%, {trend} 20-day average"
+    when = f" [{s['when']}]" if s.get("when") else ""
+    return (f"{s['name']} ({s['symbol']}): {s['price']:,.2f} {s['cur']}, today {s['day']:+.1f}%{wk}, "
+            f"1m {s['month']:+.1f}%, {trend} 20-day average{when}")
 
 
 def _safe(sym: str):
     try:
         return _summary(_history(sym, "3mo"))
-    except Exception:
-        return None
+    except Exception as e:
+        return e
+
+
+_NO_DATA = ("Live prices are unavailable right now. Tell the user you couldn't get live market data just now; "
+            "do NOT give prices, levels or percentages from memory.")
 
 
 @tool("stock_quote", "Live price and recent trend for companies OR market indices, by ticker or name "
@@ -145,38 +245,53 @@ def _safe(sym: str):
                      "Gives today's move, 1-week and 1-month change. Pass several, comma separated.",
       {"symbols": {"type": "string", "description": "tickers or company/index names, comma separated"}}, ["symbols"])
 def stock_quote(symbols: str) -> str:
-    out = []
+    out, ok = [], 0
     for raw in [s for s in symbols.split(",") if s.strip()][:6]:
         try:
             out.append(_line(_summary(_history(_resolve(raw), "3mo"))))
+            ok += 1
         except Exception as e:
-            out.append(f"{raw.strip()}: {e}")
+            out.append(f"{raw.strip()}: couldn't get a live price ({e})")
+    if not ok:
+        out.append(_NO_DATA)
     return "\n".join(out) + f"\n{DISCLAIMER}"
 
 
 @tool("market_movers", "Which big companies are rising or falling most right now, plus the overall index for context "
-                       "(S&P 500/Nasdaq for US, Nifty 50/Sensex for India). market is 'us' or 'india'. "
-                       "Use for 'which company is going up/high today' and for 'where should I invest' style questions "
+                       "(S&P 500/Nasdaq for US, Nifty 50/Sensex for India). market is 'us' or 'india'; leave it out for "
+                       "the user's own market. Use for 'how is the stock market today', 'which company is going up/high "
+                       "today' and for 'where should I invest' style questions "
                        "- check this before naming individual companies, so the answer reflects the broader market too.",
       {"market": {"type": "string", "enum": ["us", "india"]}, "period": {"type": "string", "enum": ["today", "month"]}})
-def market_movers(market: str = "us", period: str = "today") -> str:
-    is_india = market.lower().startswith("in")
+def market_movers(market: Optional[str] = None, period: str = "today") -> str:
+    market = (market or _market()).lower()
+    is_india = market.startswith("in")
+    market = "india" if is_india else "us"
     syms = INDIA_WATCH if is_india else US_WATCH
     index_syms = INDIA_INDEX if is_india else US_INDEX
     with ThreadPoolExecutor(8) as ex:
-        rows = [r for r in ex.map(_safe, syms) if r]
-        index_rows = [r for r in ex.map(_safe, index_syms) if r]
-    if not rows:
-        return "ERROR: couldn't reach market data right now."
+        got = list(ex.map(_safe, syms))
+        index_got = list(ex.map(_safe, index_syms))
+    rows = [r for r in got if isinstance(r, dict)]
+    index_rows = [r for r in index_got if isinstance(r, dict)]
+    if not rows and not index_rows:
+        why = next((str(r) for r in got + index_got if isinstance(r, Exception)), "no answer")
+        return f"ERROR: couldn't reach market data right now ({why[:120]}). {_NO_DATA}"
     key = "month" if period == "month" else "day"
-    rows.sort(key=lambda r: r[key], reverse=True)
     label = "past month" if key == "month" else "today"
-    top, bottom = rows[:5], rows[-3:][::-1]
+    when = (index_rows or rows)[0].get("when")
+    head = f"{market.upper()} market ({when}).\n" if when else ""
     index_block = ("Index " + label + ":\n" + "\n".join(_line(r) for r in index_rows) + "\n\n") if index_rows else ""
-    return (index_block +
+    if not rows:
+        return head + index_block + f"(Couldn't read the individual companies just now.)\n{DISCLAIMER}"
+    rows.sort(key=lambda r: r[key], reverse=True)
+    top, bottom = rows[:5], rows[-3:][::-1]
+    missed = len(syms) - len(rows)
+    return (head + index_block +
             f"Top risers {label} among {len(rows)} large {market.upper()} companies:\n" + "\n".join(_line(r) for r in top) +
             f"\n\nBiggest fallers {label}:\n" + "\n".join(_line(r) for r in bottom) +
-            f"\n(Only a watchlist of large companies is scanned, not the whole market.)\n{DISCLAIMER}")
+            f"\n(Only a watchlist of large companies is scanned, not the whole market"
+            + (f"; {missed} of them couldn't be read" if missed else "") + f".)\n{DISCLAIMER}")
 
 
 @tool("investment_scenario", "What an investment would have done: 'if I put 50000 in Tesla, what would it be now / over 1y'. "

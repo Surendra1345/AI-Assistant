@@ -61,6 +61,7 @@ WHISPER_BEAM = max(1, int(os.environ.get("WHISPER_BEAM", "5") or 5))
 # Speech output: "piper" = natural neural voice (offline, downloaded to ~/Assistant/voices), "say" = macOS voice
 TTS_ENGINE = os.environ.get("TTS_ENGINE", "piper")
 PIPER_MODEL = os.environ.get("PIPER_MODEL", str(HOME / "voices" / "en_US-ryan-medium.onnx"))
+BARGE_WAKE = os.environ.get("BARGE_WAKE", "1")             # saying the wake word while it talks always stops it and listens; 0 = off
 BARGE_IN = os.environ.get("BARGE_IN", "auto")             # talk over it to interrupt (speakers too: it pauses and checks it isn't its own voice); 0 = never
 # Where Whisper runs. "auto" = the CPU (int8): reliable and fast enough on Apple Silicon. "mps" = the Apple GPU,
 # which CTranslate2 itself calls experimental; if it ever gives no words for clear speech, Jarvis switches to the CPU.
@@ -100,6 +101,7 @@ MORNING_BRIEF_AT = os.environ.get("MORNING_BRIEF_AT", "")
 
 # App actions
 BROWSER_APP = os.environ.get("BROWSER_APP", "Google Chrome")             # used for "open chrome and search ..."
+MARKET = os.environ.get("MARKET", "")                     # "india" or "us": which stock market "the market" means (default: India when DEFAULT_COUNTRY_CODE is 91)
 DEFAULT_COUNTRY_CODE = os.environ.get("DEFAULT_COUNTRY_CODE", "91")      # added to 10-digit Contacts numbers for WhatsApp
 # WhatsApp: after your spoken yes, Jarvis opens the chat with the message typed in and presses Enter.
 # 0 = only type it in and let you press Enter yourself. Pressing Enter needs Accessibility permission.

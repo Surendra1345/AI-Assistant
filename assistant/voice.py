@@ -191,6 +191,8 @@ class Voice:
         threshold = self.speech_threshold(0.0, min_threshold)
         while interruptible and self.speaking:      # another thread is talking: don't record our own voice
             time.sleep(0.05)
+        if interruptible and self.barged:           # they talked over it: what they said is already waiting
+            return np.zeros(0, dtype="float32")
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             while True:
                 data, _ = stream.read(block)
@@ -369,6 +371,11 @@ class Voice:
         print(f"(Whisper on the Apple GPU: {why}, so I've switched it to the CPU. Remove WHISPER_DEVICE=mps from .env to start on the CPU.)")
 
     _FILLER = re.compile(r"^\W*(oh|ah|uh|um|hmm+|wow|huh|whoa|ugh|oops|god)\b", re.I)   # remarks, not requests ("Oh, my God.")
+    # Said over its reply, these mean "stop and listen to me" even when Whisper isn't sure of them (one short word
+    # usually comes back with low confidence) and even though some ("no", "hello") are thrown away as noise elsewhere.
+    _BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|pause|enough|shut up|be quiet|quiet|cancel|listen|excuse me|"
+                              r"no no|sorry|one (second|sec|minute|moment)|actually|jarvis)\b", re.I)
+
     _JUNK = re.compile(r"^\W*(thank you|thanks|thanks for watching|you|bye|okay|ok|yeah|yes|no|hmm+|uh+|um+|so|the|oh|ah|hi|hello)\W*$", re.I)
 
     @staticmethod
@@ -485,6 +492,8 @@ class Voice:
                   if expecting_wake else "(still listening - just talk, no need for the wake word yet)")
             prompt = f"Hey {wake}. {wake}, what time is it?" if expecting_wake else None
             audio = self.record(max_seconds=config.MAX_REQUEST_SECONDS, silence_seconds=config.PAUSE_SECONDS, first_word_timeout=10, min_threshold=0.006)
+            if self.barged:                       # talked over the reply while this was waiting for it to finish
+                return self._listen_after_barge()
             if not len(audio):
                 self._hint_if_too_quiet()
                 continue
@@ -543,14 +552,25 @@ class Voice:
         self.barged = False
         if self.barge_text is not None:                  # we already listened while paused
             text, self.barge_text = self.barge_text, None
-            print("(interrupted)")
-            return text
+            if self.after_wake(text) == "" and len(text.split()) <= 3:
+                self.barge_audio = None                  # just "Jarvis" / "hey Jarvis": they're about to say what they want
+            else:
+                print("(interrupted)")
+                self.last_active = time.time()
+                return text
         print("(interrupted, listening...)")
-        rest = self.record(first_word_timeout=3, min_threshold=0.006)
+        if self.visualizer is not None:
+            self.visualizer.set_mode("listening")
+        rest = self.record(first_word_timeout=5, min_threshold=0.006)
         audio = np.concatenate([self.barge_audio, rest]) if self.barge_audio is not None else rest
         self.barge_audio = None
-        text, conf = self.transcribe(audio)
-        return "" if self._is_echo(text) else text
+        if not len(audio):
+            return ""                                    # the conversation stays open: they can just talk
+        text, self.last_conf = self.transcribe(audio)
+        if text and not self._is_echo(text):
+            self.last_active = time.time()
+            return text
+        return ""
 
     def _wait_while_paused(self):
         while self._listen_paused.is_set():
@@ -567,6 +587,8 @@ class Voice:
         are ignored without ending the conversation; only real silence for the whole window ends it."""
         told = False
         while self.in_conversation() and not self._listen_paused.is_set():
+            if self.barged:                      # talked over the reply while this was waiting for it to finish
+                return self._listen_after_barge()
             if not told:
                 print("(still listening - just talk, no need for the wake word)")
                 told = True
@@ -574,6 +596,8 @@ class Voice:
                 self.visualizer.set_mode("listening")
             left = max(self.follow_until, self.last_active + self.followup_seconds()) - time.time()
             audio = self.record(first_word_timeout=max(1.0, min(left, 10.0)), min_threshold=0.006)
+            if self.barged:
+                return self._listen_after_barge()
             if not len(audio):
                 self._hint_if_too_quiet()
                 continue
@@ -720,6 +744,73 @@ class Voice:
                 out.append(p)
         return out or [text]
 
+    def _wake_model_for_barge(self):
+        """The wake-word model, if this run uses it (WAKE_MODE=wakeword): listened to while we talk, so saying
+        the wake word always stops the reply. None when it isn't loaded or can't be."""
+        if config.WAKE_MODE != "wakeword" or config.BARGE_WAKE in ("0", "false", "off"):
+            return None
+        try:
+            return self._load_wake()
+        except Exception:
+            return None
+
+    def _wake_heard(self, data, st) -> bool:
+        """Feed 100 ms of mic audio to the wake-word model (in its own 80 ms chunks); True when it fires."""
+        import numpy as np
+        model = st.get("wake")
+        if model is None:
+            return False
+        x = np.clip(np.asarray(data, dtype="float32") * 32767, -32768, 32767).astype("int16")
+        pending = np.concatenate([st.get("wake_rest", np.zeros(0, dtype="int16")), x])
+        fired = False
+        while len(pending) >= 1280:
+            chunk, pending = pending[:1280], pending[1280:]
+            st["peaks"] = (st.get("peaks", []) + [int(np.abs(chunk).max())])[-30:]
+            try:
+                scores = model.predict(self._boost(chunk, max(st["peaks"])))
+            except Exception:
+                st["wake"] = None                        # never let the wake model break playback
+                return False
+            if scores and max(scores.values()) > config.WAKE_THRESHOLD:
+                fired = True
+        st["wake_rest"] = pending
+        if fired and hasattr(model, "reset"):
+            model.reset()
+        return fired
+
+    @staticmethod
+    def _stop_playing(proc):
+        try:
+            proc.terminate()
+            os.kill(proc.pid, signal.SIGCONT)            # in case it was paused: let the terminate take effect
+        except (OSError, TypeError, AttributeError):
+            pass
+
+    def _catch_up(self, stream, st) -> bool:
+        """Between sentences the mic keeps recording while nobody reads it. Throw that backlog away, or the echo
+        check would compare old sound with the new sentence (and react seconds late). If the user spoke in the
+        gap, while we were silent, count it toward an interruption straight away. True if the wake word was said."""
+        import numpy as np
+        try:
+            n = int(getattr(stream, "read_available", 0) or 0)
+        except Exception:
+            n = 0
+        if n < 1600:
+            return False
+        data, _ = stream.read(n - n % 1600)
+        data = np.squeeze(data).copy()
+        blocks = [data[i:i + 1600] for i in range(0, len(data), 1600)]
+        st["buf"] = (st["buf"] + blocks)[-6:]
+        bar = st.get("floor", 0.035) * st.get("boost", 1.0)
+        loud = 0
+        woke = False
+        for i, b in enumerate(blocks):
+            woke = self._wake_heard(b, st) or woke
+            if i >= 2:                                   # the first 0.2 s is our last word dying away in the room
+                loud = loud + 1 if float(np.sqrt(np.mean(b ** 2))) > bar else 0
+        st["hot"] = loud
+        return woke
+
     def _wait(self, proc, stream, st, env=None) -> bool:
         """Wait for playback to end. Returns True if the user started talking over it (playback is stopped).
         With `env` (our own loudness over time) the echo of our voice is predicted block by block, so a short word
@@ -750,6 +841,12 @@ class Voice:
             st["buf"] = (st["buf"] + [data])[-6:]
             st["t"] += 0.1
             st["k"] += 1
+            if self._wake_heard(data, st):
+                # "Hey Jarvis" over the reply: always means "stop and listen", however loud the speakers are.
+                self._stop_playing(proc)
+                print("(heard the wake word: stopped talking, listening...)")
+                self.barge_audio, self.barge_text = None, None
+                return True
             if self.visualizer is not None:
                 lvl = float(env[min(st["k"], len(env) - 1)]) * 3 if env is not None and len(env) else rms * 10
                 self.visualizer.set_level(min(1.0, lvl))
@@ -761,7 +858,7 @@ class Voice:
                         st["gains"].append(rms / expected)
                     continue
                 gain = sorted(st["gains"])[len(st["gains"]) // 2] if st["gains"] else 0.3
-                hot = rms > (min(gain, 3.0) * expected * 2.0 + 0.035) * st.get("boost", 1.0)
+                hot = rms > (min(gain, 3.0) * expected * 2.0 + st.get("floor", 0.035)) * st.get("boost", 1.0)
                 need = st.get("need", 3)                 # 0.3 s of unexpected sound (0.4 s on speakers)
                 if config.WAKE_DEBUG:
                     print(f"    k={k:3d} mic={rms:.3f} expected_echo={min(gain, 3.0) * expected:.3f} (own voice {expected:.3f}, gain {gain:.2f}) {'HOT' if hot else ''}")
@@ -769,7 +866,7 @@ class Voice:
                 if st["t"] < 0.8:
                     st["base"] = max(st["base"], rms)
                     continue
-                hot = rms > max(0.03, 2.5 * st["base"]) * st.get("boost", 1.0)
+                hot = rms > max(st.get("floor", 0.03), 2.5 * st["base"]) * st.get("boost", 1.0)
                 need = st.get("need", 3)
             st["hot"] = st["hot"] + 1 if hot else 0
             if st["hot"] >= need:
@@ -779,6 +876,14 @@ class Voice:
                     return True
                 st["hot"] = 0
         return False
+
+    def _barge_word(self, heard: str, text: str) -> bool:
+        """A clear "stop" / "wait" / "Jarvis" heard over our reply. Checked on what's left after our own words are
+        removed, or on the whole of it when we weren't saying that word ourselves (so our own "wait" can't stop us)."""
+        if text and self._BARGE_WORDS.search(text):
+            return True
+        said = (self.speaking_text or "").lower()
+        return bool(heard) and any(m.group(0).lower() not in said for m in self._BARGE_WORDS.finditer(heard))
 
     def _heard_user(self, proc, stream, st) -> bool:
         import numpy as np
@@ -804,13 +909,13 @@ class Voice:
             st["boost"] = min(st.get("boost", 1.0) * 1.6, 6.0)
         elif not text:                                     # a noise: a little less jumpy too
             st["boost"] = min(st.get("boost", 1.0) * 1.25, 6.0)
-        if text and self.last_conf > -1.1 and not self._JUNK.match(text):
+        if self._barge_word(heard, text) or (text and self.last_conf > -1.1 and not self._JUNK.match(text)):
             proc.terminate()
             try:
                 os.kill(proc.pid, signal.SIGCONT)          # let the pending terminate take effect
             except OSError:
                 pass
-            self.barge_audio, self.barge_text = None, text
+            self.barge_audio, self.barge_text = None, text or heard
             return True
         try:
             os.kill(proc.pid, signal.SIGCONT)              # false alarm: carry on talking
@@ -860,6 +965,16 @@ class Voice:
             if stream is not None and self.using_speakers():
                 # The mic hears every word we say: ask for a clearer, longer sound before pausing to check.
                 st["boost"], st["need"] = 1.5, 4
+            elif stream is not None:
+                # Earbuds or headphones: the mic hears little of us, so a normal speaking voice is enough
+                # (the old fixed bar was about three times the level of ordinary speech on a MacBook mic).
+                st["floor"] = min(0.035, max(0.012, 3.0 * self.last_noise))
+            if stream is not None:
+                st["wake"] = self._wake_model_for_barge()
+                if st["wake"] is not None and hasattr(st["wake"], "reset"):
+                    st["wake"].reset()
+                if st["wake"] is not None and config.WAKE_WORD.split("_")[-1].lower() in clean.lower():
+                    st["wake"] = None                    # we're saying the wake word ourselves: don't stop on it
             sentences = self._sentences(clean)
             pool = ThreadPoolExecutor(1)
             try:
@@ -869,6 +984,16 @@ class Voice:
                     if i + 1 < len(sentences):
                         fut = pool.submit(self._synth, sentences[i + 1])   # prepare the next while this one plays
                     env = None
+                    if stream is not None and self._catch_up(stream, st):
+                        print("(heard the wake word: stopped talking, listening...)")
+                        self.barge_audio, self.barge_text = None, None
+                        self.barged = True
+                        if wav:
+                            try:
+                                os.remove(wav)
+                            except OSError:
+                                pass
+                        break
                     if wav:
                         env = self._envelope(wav)
                         proc = subprocess.Popen(["afplay", wav])

@@ -152,7 +152,9 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `MIC_THRESHOLD` | empty | How loud a sound must be to count as you starting to talk; empty = automatic (just above the room's noise, at most `MIC_THRESHOLD_CAP`, 0.012). Lower it if Jarvis says your speech is too quiet |
 | `FOLLOWUP_MIN_CONFIDENCE` | `-1.1` | How sure Whisper must be to accept a follow-up without the wake word |
 | `WHISPER_BEAM` | `5` | How many guesses Whisper weighs per word: 5 catches more names and short words, 1 is a little faster |
-| `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. `0` turns it off (Enter still stops it) |
+| `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. "Stop", "wait" or "hold on" always work. `0` turns it off (Enter still stops it) |
+| `BARGE_WAKE` | `1` | Saying the wake word while Jarvis talks always stops it and it listens for what you say next. `0` turns that off |
+| `MARKET` | auto | Which stock market "the market" means: `india` or `us`. Defaults to India when `DEFAULT_COUNTRY_CODE` is 91 |
 | `SINGLE_INSTANCE` | `1` | Starting Jarvis stops an older copy that is still running |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
