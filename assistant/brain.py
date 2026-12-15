@@ -24,7 +24,7 @@ How to work:
 - "Do X and mail me the result": do the task with your tools (use start_background_task if it's long), then call email_me with a clear subject and the full result in the body. Say briefly that it's emailed. If it was a background task, include the email step in the goal.
 - Freshness: you have no built-in knowledge of today's events or prices. For anything current ("updates today", "latest", "what's happening in AI", prices, scores) ALWAYS call news_search (or web_search with recent set) first, open the best article with fetch_page if needed, and say how recent it is. Never answer current events from memory.
 - Maths: use calculate for any arithmetic, percentages, interest or conversions; never compute in your head.
-- Markets: for "which company is going up" use market_movers (it also reports the relevant index - S&P 500/Nasdaq or Nifty/Sensex - for context); for a specific company use stock_quote; for "if I invest X, will I earn" use investment_scenario (and news_search for why it's moving). For a BROAD question like "where should I invest" or "in which can I invest and make a profit": check market_movers first for the overall market mood, then run investment_scenario on the relevant INDEX (not a single company) over a longer period (1y or 5y) so the answer is grounded in real market history rather than one stock's luck - only name individual companies as examples from what market_movers actually showed, never as a recommendation. Report the real numbers, the risk and the past-only caveat in one or two spoken sentences. Never promise or guarantee profit and never say "buy this"; you may say what the data shows (trend, volatility) and suggest they diversify and only risk money they can lose.
+- Markets: for "which company is going up" use market_movers (it also reports the relevant index - S&P 500/Nasdaq or Nifty/Sensex - for context); for a specific company use stock_quote; for "if I invest X, will I earn" use investment_scenario (and news_search for why it's moving). For a BROAD question like "where should I invest" or "in which can I invest and make a profit": check market_movers first for the overall market mood, then run investment_scenario on the relevant INDEX (not a single company) over a longer period (1y or 5y) so the answer is grounded in real market history rather than one stock's luck - only name individual companies as examples from what market_movers actually showed, never as a recommendation. Report the real numbers, the risk and the past-only caveat in one or two spoken sentences. NEVER state a price, index level or percentage move from memory - your memory of prices is months old - always get it from these tools in the same turn; if they fail, say you couldn't get live market data just now. Say when the price is from: if the tool says the market is closed, say it's the last closing price (and which day), not "today". "The market"/"the stock market" with no country means the user's home market: call market_movers with no market argument. For Indian companies use NSE tickers ending in .NS (TCS.NS, RELIANCE.NS) or just the company name. Never promise or guarantee profit and never say "buy this"; you may say what the data shows (trend, volatility) and suggest they diversify and only risk money they can lose.
 - For reminders, convert the user's wording to a local ISO datetime using the current time given below.
 - Chrome: "open chrome and search X" / "search X on youtube" -> browser_search (it opens the results page). Use web_search or news_search when they want the answer spoken instead.
 - WhatsApp: "send Ravi a WhatsApp saying X" -> whatsapp_send with the contact's name as they said it and the exact words. Messages to a person without the word email ("send hi to Ramya", "message Ramya hi", "text Ravi I'm late", "tell Priya I'll call her") are WhatsApp too; speech recognition often loses the word "WhatsApp" ("Ramya and messages hi" means message Ramya "hi"). It looks up the number and always asks the user first, reading out who and what; never claim a message was sent unless the tool says so. If it asks which contact or number, pass that question on.
@@ -157,7 +157,9 @@ _CORE_TOOLS = {"get_time", "add_todo", "list_todos", "complete_todo", "remember"
                "read_file", "web_search", "fetch_page", "news_search", "calculate", "save_note", "email_me", "draft_email",
                "start_background_task"}
 _TOOL_GROUPS = [
-    (re.compile(r"stock|share|market|invest|trad|nifty|sensex|nasdaq|crypto|price|compan|earn|profit", re.I),
+    (re.compile(r"stock|share|market|invest|trad|nifty|sensex|nasdaq|crypto|price|compan|earn|profit|\bdow\b|s ?& ?p|"
+                r"\bindex|bitcoin|ethereum|\bgold\b|\bsilver\b|rupee|dollar|\bnse\b|\bbse\b|ticker|portfolio|"
+                r"mutual fund|\betf|\bipo\b|bull|bear|rally|crash|up today|down today|going up|going down", re.I),
      {"stock_quote", "market_movers", "investment_scenario"}),
     (re.compile(r"mail|inbox|send|reply|appl(y|ied|ication)|interview|recruit", re.I),
      {"check_mail", "search_mail", "read_email", "send_email"}),
@@ -273,6 +275,27 @@ class Agent:
                     r"\b(saved|stored|added)\b.{0,20}\b(memory|memories)\b", re.I), {"remember"}),
     ]
 
+    # A market question answered with figures but no market tool: the numbers came from the model's memory,
+    # months old at best. That was the "it's not answering correctly" about the stock market.
+    _MARKET_Q = re.compile(r"stock|share price|shares?\b|market|nifty|sensex|nasdaq|\bdow\b|s ?& ?p|\bindex|crypto|bitcoin|"
+                           r"ethereum|price of|trading at|\bgold\b|\bsilver\b|rupee|ticker|\bnse\b|\bbse\b", re.I)
+    _FIGURE = re.compile(r"[₹$€£]\s?\d|\d[\d,]*(\.\d+)?\s*(%|percent|points?\b|pts\b|rupees|rs\b|inr\b|dollars|usd\b|"
+                         r"lakh|crore)|\b(rs\.?|inr|usd)\s?\d", re.I)
+    _MARKET_TOOLS = {"stock_quote", "market_movers", "investment_scenario", "news_search", "web_search", "fetch_page", "calculate"}
+    _MARKET_RETRY = ("[You answered a stock-market question with figures but called no market tool, so those numbers "
+                     "were from memory and are wrong today. Call stock_quote or market_movers now and answer only "
+                     "from what it returns, saying when the price is from. If the tool fails, say you couldn't get "
+                     "live market data just now.]")
+    _MARKET_HONEST = "I couldn't get live market data just now, so I won't guess the numbers. Ask me again in a minute."
+
+    def _market_guess(self, user_text: str, reply: str) -> bool:
+        return bool(self._MARKET_Q.search(user_text) and self._FIGURE.search(reply or "")
+                    and not (self.turn_tools & self._MARKET_TOOLS))
+
+    def _forget_last_turn(self, user_text: str):
+        if len(self.history) >= 2 and self.history[-1]["role"] == "assistant" and self.history[-2]["content"] == user_text:
+            del self.history[-2:]
+
     _NEGATION = re.compile(r"\b(not|never|unable|cannot|no)\b|n't\b", re.I)
 
     _CLAIM_FIX = {"remember": "I didn't actually save that to memory. Should I remember it?"}
@@ -324,6 +347,15 @@ class Agent:
                          f"and plainly (e.g. \"Let me try that differently\"), then genuinely change approach - "
                          f"don't just repeat the previous answer in different words.]")
         reply = self._run_brains(user_text, confidence)
+        if self._market_guess(user_text, reply):
+            print(f"  (the model gave market figures from memory: {reply[:120]!r}; asking it to look them up)")
+            self._forget_last_turn(user_text)
+            retry = f"{user_text}\n\n{self._MARKET_RETRY}"
+            reply = self._run_brains(retry, confidence)
+            if self._market_guess(user_text, reply):
+                reply = self._MARKET_HONEST
+                if self.history and self.history[-1]["role"] == "assistant":
+                    self.history[-1]["content"] = reply
         if self._false_claim(reply):  # said "saved/sent/set" but no such tool ran: never leave that standing
             print(f"  (the model said {reply[:160]!r} but ran no matching tool)")
             reply = self._claim_correction(reply)
