@@ -82,6 +82,19 @@ PROACTIVE = os.environ.get("PROACTIVE", "1") == "1"
 REMIND_LEAD_MIN = int(os.environ.get("REMIND_LEAD_MIN", "10"))   # warn this many minutes before a reminder is due
 BATTERY_WARN = int(os.environ.get("BATTERY_WARN", "20"))         # warn at this % (and again at 10% and 5%)
 
+# Scheduled messages: Jarvis speaks up on his own at times you set ("every morning at 8, tell me the news").
+# MORNING_BRIEF_AT=08:00 adds a daily brief (to-dos, top news, markets); empty = off. You can also just ask:
+# "every weekday at 9, tell me what's on my list". Nothing scheduled ever sends a message without your yes.
+MORNING_BRIEF_AT = os.environ.get("MORNING_BRIEF_AT", "")
+
+# App actions
+BROWSER_APP = os.environ.get("BROWSER_APP", "Google Chrome")             # used for "open chrome and search ..."
+DEFAULT_COUNTRY_CODE = os.environ.get("DEFAULT_COUNTRY_CODE", "91")      # added to 10-digit Contacts numbers for WhatsApp
+# WhatsApp: after your spoken yes, Jarvis opens the chat with the message typed in and presses Enter.
+# 0 = only type it in and let you press Enter yourself. Pressing Enter needs Accessibility permission.
+WHATSAPP_AUTO_SEND = os.environ.get("WHATSAPP_AUTO_SEND", "1") == "1"
+WHATSAPP_SEND_DELAY = float(os.environ.get("WHATSAPP_SEND_DELAY", "2.5"))  # seconds to let WhatsApp open the chat first
+
 # Personality ("Jarvis mode")
 ASSISTANT_NAME = os.environ.get("ASSISTANT_NAME", "Jarvis")
 USER_TITLE = os.environ.get("USER_TITLE", "")        # how it addresses you, e.g. "sir" or your first name; empty = rarely uses one

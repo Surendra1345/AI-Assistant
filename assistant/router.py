@@ -22,6 +22,24 @@ _ACTIVE = re.compile(r"^\W*(?:what(?:'s| is)\s+(?:the\s+)?(?:active|current|fron
 _MAIL_CHECK = re.compile(r"^\W*(?:(?:can you\s+)?(?:check|read|show)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|unread\s+)?(?:mail|emails?|inbox)|(?:do i have|are there)\s+(?:any\s+)?(?:new\s+)?(?:mail|emails?)|any\s+(?:new\s+)?(?:mail|emails?))\W*$", re.I)
 _MAIL_OPEN = re.compile(r"^\W*(?:can you\s+)?(?:go to|open|launch)\s+(?:the\s+|my\s+)?(?:mail|email|inbox)(?:\s+app)?\W*$", re.I)
 _DONE = re.compile(r"^\W*mark\s+(?:to-?do\s+)?#?(\d+)\s+(?:as\s+)?done\W*$", re.I)
+# "open chrome and search for cheap flights", "search cricket score in chrome", "search lofi music on youtube".
+# Only when a browser or site is named: a plain "search X" wants a spoken answer, so it goes to the brain.
+_SITES = r"(google|youtube|maps|google maps|amazon|github)"
+_BROWSER_SEARCH = [
+    re.compile(r"^\W*(?:please\s+)?open\s+(?:google\s+)?(?:chrome|the browser|browser)\s+(?:and\s+)?(?:then\s+)?"
+               r"(?:search|google|look up|type)\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?(?:search|google|look up)\s+(?:for\s+)?(?P<q>.+?)\s+(?:in|on|using)\s+(?:google\s+)?chrome\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?(?:open\s+" + _SITES + r"\s+(?:and\s+)?)?(?:search|look up|find)\s+(?:for\s+)?(?P<q>.+?)\s+(?:in|on)\s+(?P<site>"
+               + _SITES[1:-1] + r")\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?open\s+(?P<site>" + _SITES[1:-1] + r")\s+(?:and\s+)?(?:then\s+)?(?:search|look up|find|type)\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
+]
+# "send a whatsapp to amma saying I'll be late", "whatsapp Ravi that the meeting moved", "message Priya on whatsapp saying hi"
+_WHATSAPP = [
+    re.compile(r"^\W*(?:please\s+)?(?:send\s+)?(?:a\s+)?whats\s?app(?:\s+message)?\s+(?:to\s+)?(?P<who>[\w .'+-]{1,40}?)\s+"
+               r"(?:saying|that says|that|telling (?:him|her|them)|:)\s*(?P<msg>.+?)\s*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?(?:send\s+)?(?:a\s+)?(?:message|text|msg)\s+(?:to\s+)?(?P<who>[\w .'+-]{1,40}?)\s+on\s+whats\s?app\s+"
+               r"(?:saying|that says|that|:)\s*(?P<msg>.+?)\s*$", re.I),
+]
 
 
 def route(text: str) -> Optional[str]:
@@ -29,8 +47,29 @@ def route(text: str) -> Optional[str]:
     return r
 
 
+def _browser_search(text: str):
+    for pat in _BROWSER_SEARCH:
+        if m := pat.match(text):
+            site = (m.groupdict().get("site") or "google").lower()
+            return m.group("q").strip(), site
+    return None
+
+
+def _whatsapp(text: str):
+    for pat in _WHATSAPP:
+        if m := pat.match(text):
+            return m.group("who").strip(), m.group("msg").strip()
+    return None
+
+
 def _route(text: str) -> Optional[str]:
     try:
+        if wa := _whatsapp(text):
+            # Through execute_tool, so the contact lookup and the spoken yes/no happen exactly as when
+            # the AI brain sends it: you hear who and what, and nothing goes without a clear yes.
+            return tools.execute_tool("whatsapp_send", {"contact": wa[0], "message": wa[1]})
+        if bs := _browser_search(text):
+            return tools.execute_tool("browser_search", {"query": bs[0], "site": bs[1]})
         if m := _VOL.match(text):
             return phrasing.humanize("set_volume", tools.set_volume(int(m.group(1))))
         if _TIME.match(text):

@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from typing import Callable
+from typing import Callable, Optional
 
 from . import config, store
 
@@ -22,11 +22,13 @@ class TaskManager:
         self._cancels: dict[int, threading.Event] = {}
         store.execute("UPDATE tasks SET status='interrupted', updated=? WHERE status IN ('queued','running')", (_now(),))
 
-    def start(self, goal: str) -> int:
+    def start(self, goal: str, announce: Optional[Callable[[str], None]] = None, prompt: Optional[str] = None) -> int:
+        """`announce(result)` replaces the usual "Task N finished" notice (scheduled messages use it to
+        speak the answer itself); `prompt` replaces the default background-task instruction."""
         tid = store.execute("INSERT INTO tasks (goal, status, created, updated) VALUES (?,?,?,?)",
                             (goal, "queued", _now(), _now()))
         self._cancels[tid] = threading.Event()
-        self._pool.submit(self._run, tid, goal)
+        self._pool.submit(self._run, tid, goal, announce, prompt)
         return tid
 
     def cancel(self, tid: int) -> bool:
@@ -40,22 +42,25 @@ class TaskManager:
         store.execute("UPDATE tasks SET status=?, result=COALESCE(?, result), updated=? WHERE id=?",
                       (status, result, _now(), tid))
 
-    def _run(self, tid: int, goal: str):
+    def _run(self, tid: int, goal: str, announce: Optional[Callable[[str], None]] = None, prompt: Optional[str] = None):
         cancel = self._cancels[tid]
         if cancel.is_set():
             self._set(tid, "cancelled")
             return
         self._set(tid, "running")
         try:
-            result = self._factory(tid, cancel).run(
+            result = self._factory(tid, cancel).run(prompt or (
                 f"Background task #{tid}. Complete this fully and finish with a brief spoken-style summary of the outcome "
-                f"(save long output as a note and mention the file name).\n\nTask: {goal}")
+                f"(save long output as a note and mention the file name).\n\nTask: {goal}"))
             if cancel.is_set():
                 self._set(tid, "cancelled", result)
                 return
             self._set(tid, "done", result)
             self._cancels.pop(tid, None)
-            self._notify(f"Task {tid} finished", result[:300])
+            if announce:
+                announce(result)
+            else:
+                self._notify(f"Task {tid} finished", result[:300])
             store.execute("INSERT OR IGNORE INTO reported (task_id) VALUES (?)", (tid,))
         except Exception as e:
             self._cancels.pop(tid, None)

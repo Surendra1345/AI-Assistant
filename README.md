@@ -46,8 +46,26 @@ Mail tools go through the Mail app, and check every account you've added there â
 | "Write a script that renames my photos by date and run it" | Writes code, shows it, asks approval, runs it, reports output |
 | "How's task 2 going?" / "Cancel task 2" | Status / cancel |
 | "approve 3" / "deny 3" | Answers an approval a background task is waiting on |
+| "Open Chrome and search for cheap flights to Goa" / "search lofi music on YouTube" | Opens Chrome (or your default browser) on the results page |
+| "Send a WhatsApp to Amma saying I'll be late" | Finds Amma in Contacts, reads out and shows who and the exact words, sends only on a clear yes |
+| "Every morning at 8, tell me the news and the markets" | Saved as a scheduled message: at 8 Jarvis does it and tells you, on his own |
+| "What have you scheduled?" / "Stop scheduled message 2" | Lists or stops scheduled messages |
 
 Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "quit" or "exit" stops the program. Pressing Enter also skips the wake word for one request.
+
+## How a request flows (the central brain)
+
+Every request goes through one place, `assistant/core.py` (`Jarvis.handle`), whether you said it, typed it, or sent it from your phone. It decides what to do, in this order: an "approve N" / "deny N" answer (never from the phone), "quit" (only from the Mac), "stop" / "never mind", "thanks" / "goodbye" (ends the conversation), a simple command the router can do instantly with no AI call (`router.py`: apps, volume, music, Chrome searches, WhatsApp), and otherwise the AI brain with its tools. Requests are handled one at a time, so a phone message never lands in the middle of a spoken one.
+
+Scheduled messages (`assistant/scheduler.py`) come in at their set time and run as a background task with their own short conversation, so they don't mix into whatever you're saying right then. The answer is spoken and shown as a notification. Set `MORNING_BRIEF_AT=08:00` in `.env` for a daily brief (to-dos, top news, markets, information only). A job more than 2 hours late (the Mac was asleep) is skipped rather than run at the wrong time.
+
+**Nothing is ever sent to another person without your yes**, wherever the request came from. WhatsApp and email go through the same approval gate: you hear and see exactly who it goes to and the exact words, and only a clear yes sends it. A request from your phone gets its yes/no on the phone. A scheduled or background job never sends on its own: it waits, and you're told to say "approve N" or "deny N".
+
+### WhatsApp and Chrome on the Mac
+
+- WhatsApp uses the WhatsApp desktop app and your Mac's Contacts. The number always comes from Contacts (10-digit numbers get `DEFAULT_COUNTRY_CODE`, 91 by default), never from the AI. If two contacts match, or a contact has several numbers and none is marked mobile, Jarvis asks which one and sends nothing.
+- After your yes, Jarvis opens the chat with the message typed in and presses Enter, but only if WhatsApp is actually in front; otherwise it leaves the message typed in for you to send. Set `WHATSAPP_AUTO_SEND=0` to always press Enter yourself.
+- macOS will ask once for: Contacts (to look up numbers), Automation (to control System Events), and Accessibility (to press Enter in WhatsApp). Allow them for Jarvis, or for the terminal you run it from.
 
 ## Reliability features
 
@@ -92,7 +110,7 @@ This is an "alias mode" build: lightweight and tied to this project folder stayi
 
 ## Safety model
 
-- **Risky actions always ask first**: sending email, running code, moving files. Foreground: spoken/typed yes-no. Background: a notification, then "approve N" / "deny N".
+- **Risky actions always ask first**: sending email or a WhatsApp message, running code, moving files. The full request (who and the exact words) is always printed on screen as well as read out. Foreground: spoken/typed yes-no. Background: a notification, then "approve N" / "deny N".
 - **The yes/no parser checks refusals first.** "No, don't do it" and "not sure" are refusals, not approvals - a refusal word anywhere in your reply wins, even if the same reply also contains a word that would otherwise read as a yes. Only a clear, unambiguous "yes" with no refusal word counts as approval; anything else (silence, "maybe", a mishearing) is treated as no.
 - **Only you can approve.** There is no tool the model can call to approve or deny a pending action - "approve N"/"deny N" is matched directly against your own raw voice/typed input by a fast-path check *before* the model ever runs, so content the model reads (an email, a web page) can never talk it into approving its own action.
 - File moves never delete and can be undone. Drafting is preferred over sending.
@@ -114,7 +132,7 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 
 ## Where things live
 
-`~/Assistant/` holds `notes/`, `workspace/` (code it writes), `plans/`, `assistant.db` (to-dos, memory, task history), and `assistant.log` (diagnostics).
+`~/Assistant/` holds `notes/`, `workspace/` (code it writes), `plans/`, `assistant.db` (to-dos, memory, task history, conversation, scheduled messages), and `assistant.log` (diagnostics).
 
 ## Key settings (`.env`)
 
@@ -130,6 +148,10 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |
 | `MAX_REQUEST_SECONDS` | `30` | How long a single spoken request can run before it's cut off |
 | `AUTO_APPROVE_TOOLS` | empty | Comma-separated tools that skip the yes/no prompt |
+| `MORNING_BRIEF_AT` | empty | e.g. `08:00`: a daily spoken brief (to-dos, news, markets); empty = off |
+| `BROWSER_APP` | `Google Chrome` | Browser used for "open chrome and search ..." |
+| `DEFAULT_COUNTRY_CODE` | `91` | Added to 10-digit Contacts numbers for WhatsApp |
+| `WHATSAPP_AUTO_SEND` | `1` | After your yes, press Enter in WhatsApp; `0` = only type the message in |
 | `TTS_ENGINE` | `piper` | `piper` (offline), `say` (macOS built-in voices), or `elevenlabs` (most natural, needs an API key) |
 | `TTS_VOICE` | `Samantha` | For `TTS_ENGINE=say` - try `Rishi` for Indian English (download it in System Settings > Accessibility > Spoken Content first) |
 | `ELEVENLABS_API_KEY` | empty | Enables `TTS_ENGINE=elevenlabs`; defaults to "Vikram," an Indian English voice |
