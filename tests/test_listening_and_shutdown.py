@@ -292,7 +292,8 @@ def test_an_older_jarvis_still_running_is_stopped(monkeypatch, tmp_path):
     old = _spawn([sys.executable, "-c", "import time; time.sleep(60)", "-m", "assistant"])
     try:
         lifecycle.pid_file().write_text(str(old.pid))
-        note = lifecycle.stop_previous()
+        monkeypatch.setattr(lifecycle, "age_seconds", lambda pid: 600.0)   # it has been running a while
+        note = lifecycle.stop_previous(interactive=True)
         assert "Stopped an earlier Jarvis" in note and old.wait(timeout=5) is not None
     finally:
         old.kill()
