@@ -58,6 +58,12 @@ _WHATSAPP = [
                r"(?:saying|that says|that|telling (?:him|her|them)|:)\s*(?P<msg>.+?)\s*$", re.I),
     re.compile(r"^\W*(?:please\s+)?(?:send\s+)?(?:a\s+)?(?:message|text|msg)\s+(?:to\s+)?(?P<who>[\w .'+-]{1,40}?)\s+on\s+whats\s?app\s+"
                r"(?:saying|that says|that|:)\s*(?P<msg>.+?)\s*$", re.I),
+    # "send hi message to Ramya on WhatsApp", "send a good morning message to Amma in whatsapp"
+    re.compile(r"^\W*(?:please\s+)?send\s+(?:a\s+|an\s+)?(?P<msg>[\w' ]{1,30}?)\s+(?:message|msg|text)\s+to\s+(?P<who>[\w .'+-]{1,40}?)"
+               r"\s+(?:in|on|via|through|using)\s+whats\s?app\W*$", re.I),
+    # Without "WhatsApp" only a greeting counts ("send hi message to Ramya"): "send the report message to Ravi" is not one.
+    re.compile(r"^\W*(?:please\s+)?send\s+(?:a\s+|an\s+)?(?P<msg>hi+|high|hai|hey|hello|good\s+(?:morning|night|evening|afternoon)|"
+               r"thanks|thank you|bye)\s+(?:message|msg|text)\s+to\s+(?P<who>[\w .'+-]{1,40}?)\W*$", re.I),
 ]
 
 

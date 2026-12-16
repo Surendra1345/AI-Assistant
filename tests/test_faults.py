@@ -329,13 +329,11 @@ def yes(monkeypatch):
 
 
 @pytest.mark.parametrize("book,expect", [
-    ([], "couldn't find"),
     ([{"name": "Ramya Reddy", "label": "mobile", "number": "+91 98765 43210"},
       {"name": "Ramya K", "label": "mobile", "number": "+91 90000 22222"}], "more than one"),
     ([{"name": "Ramya", "label": "home", "number": "040 2345 6789"},
       {"name": "Ramya", "label": "work", "number": "+91 90000 22222"}], "numbers"),
     ([{"name": "Ramya", "label": "mobile", "number": "123"}], "doesn't look complete"),
-    ("denied", "Contacts"),
 ])
 def test_contacts_problems_ask_instead_of_guessing(yes, monkeypatch, book, expect):
     def lookup(who):
@@ -347,6 +345,26 @@ def test_contacts_problems_ask_instead_of_guessing(yes, monkeypatch, book, expec
     ok = expect in out and not yes and isinstance(out, tools.Question)     # a question back; nothing asked, nothing sent
     _count("Contacts and WhatsApp", ok)
     assert ok, out
+
+
+@pytest.mark.parametrize("book,why", [([], "isn't in your Contacts"), ("denied", "Contacts is blocked")])
+def test_not_in_contacts_searches_whatsapp_itself(yes, monkeypatch, book, why):
+    """Ramya isn't in the Mac's Contacts (or Contacts is blocked): look her up in WhatsApp's own search instead of
+    asking for a number. Asked once; the message is typed into the top match and you press Enter."""
+    def lookup(who):
+        if book == "denied":
+            raise RuntimeError("execution error: Not authorized to send Apple events to Contacts. (-1743)")
+        return book
+    ran = []
+    monkeypatch.setattr(apps, "lookup_contacts", lookup)
+    monkeypatch.setattr(apps.subprocess, "run", lambda *a, **k: ran.append(a[0]) or NS(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(apps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(macos, "osascript", lambda script, *args, **k: ran.append(args) or "typed")
+    out = tools.execute_tool("whatsapp_send", {"contact": "Ramya", "message": "high"})
+    ok = (len(yes) == 1 and "search WhatsApp for Ramya" in yes[0] and why in yes[0] and '"Hi"' in yes[0]
+          and ("Ramya", "Hi") in ran and "press Enter" in out)
+    _count("Contacts and WhatsApp", ok)
+    assert ok, (yes, ran, out)
 
 
 def test_whatsapp_not_installed(yes, monkeypatch):

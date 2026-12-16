@@ -40,7 +40,7 @@ class Doctor:
         self.out(f"Jarvis doctor ({'quick' if self.quick else 'full'} check)\n")
         for check in (self.python, self.packages, self.settings, self.log_file, self.port, self.microphone,
                       self.whisper, self.groq, self.claude, self.ollama, self.voices, self.mac_permissions,
-                      self.whatsapp, self.phone_alerts):
+                      self.whatsapp, self.phone_alerts, self.auto_start):
             try:
                 check()
             except Exception as e:                       # a check that breaks is itself a finding, never a crash
@@ -304,6 +304,22 @@ class Doctor:
             self.add(OK, "WhatsApp", "installed")
         else:
             self.add(WARN, "WhatsApp", "app not found in Applications", "install WhatsApp from the App Store to send messages by voice")
+
+    def auto_start(self):
+        """A second Jarvis started by itself holds the microphone and answers too. Only looks; changes nothing."""
+        from . import lifecycle
+        starts = lifecycle.auto_starts() if macos.IS_MAC else []
+        copies = lifecycle.running_copies()
+        if not starts and not copies:
+            self.add(OK, "Auto-start", "nothing starts Jarvis by itself, and no other copy is running")
+            return
+        for what, off in starts:
+            self.add(WARN, "Auto-start", f"{what} starts Jarvis by itself", f"to turn it off, run: {off}")
+        for pid, who, cmd in copies:
+            self.add(WARN, "Another Jarvis running", f"process {pid}, started by {who}: {cmd[:90]}",
+                     f"stop it with: kill {pid}" + ("" if starts else
+                     ". If it comes back after a restart or login, check System Settings > General > Login Items "
+                     "and ~/Library/LaunchAgents for Jarvis"))
 
     def phone_alerts(self):
         if not config.NTFY_TOPIC:

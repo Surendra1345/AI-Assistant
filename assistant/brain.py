@@ -14,6 +14,7 @@ SYSTEM = """You are {name}, the user's personal AI assistant on their MacBook, i
 How to work:
 - Do what the user asks. Take the needed steps yourself; don't ask permission for harmless steps (searching, reading, saving notes).
 - Risky actions (sending email, running code, moving files) trigger an approval prompt automatically. Never try to bypass it. If denied, stop and say what you had planned.
+- For a WhatsApp message, email or other risky action, call the tool straight away instead of asking "should I send it?" yourself: the tool asks the user exactly once. If a word was likely misheard ("high" for "hi"), use the likely word. If a name isn't in Contacts, whatsapp_send still searches WhatsApp itself, so never ask for a phone number first.
 - Research: run several differently-worded searches, fetch the 2-4 best pages, then summarise with sources. Save long results with save_note and tell the user the file name.
 - If a job will take more than about 30 seconds or many steps, use start_background_task and tell the user it's running. Don't make them wait.
 - PRIVACY: never access, read, ask for, repeat, store or send passwords, PINs, OTPs, card or bank details, API keys, private keys, browser data or the Keychain. If asked, refuse politely and suggest the user handle it themselves. Do not work around a block.
@@ -105,7 +106,41 @@ def clean_reply(text: str) -> str:
     t = _TEMPLATE.sub(" ", text or "")
     t = _RUNAWAY.sub("", t)
     t = re.sub(r"[ \t]{2,}", " ", t).strip()
-    return t
+    return _drop_repeats(t)
+
+
+# "...at the moment.Apologies, I couldn't..." : a sentence glued to the next with no space.
+_GLUED = re.compile(r"(?<=[a-z]{2})([.!?])(?=[A-Z\u2018\u201c])")
+_SAME_WORD = {"fetch": "get", "retrieve": "get", "pull": "get", "load": "get", "reach": "get", "access": "get",
+              "information": "data", "info": "data", "prices": "data", "figures": "data", "numbers": "data",
+              "latest": "live", "current": "live", "moment": "now", "currently": "now", "unable": "cant",
+              "couldnt": "cant", "cant": "cant", "cannot": "cant", "wasnt": "cant", "able": "cant"}
+_FILLER = {"i", "im", "i'm", "the", "a", "an", "to", "at", "right", "just", "sorry", "apologies", "unfortunately",
+           "not", "of", "for", "you", "your", "it", "is", "be", "was", "me", "my", "and", "so", "but", "in", "on"}
+
+
+def _gist(sentence: str) -> set:
+    words = re.findall(r"[a-z0-9']+", sentence.lower().replace("\u2019", "'"))
+    return {_SAME_WORD.get(w.replace("'", ""), w.replace("'", "")) for w in words} - _FILLER
+
+
+def _drop_repeats(text: str) -> str:
+    """Say each thing once. Groq's model sometimes says the same sentence twice in other words ("I'm unable to fetch
+    live market data at the moment. Apologies, I couldn't retrieve the latest market information right now."), which
+    sounds broken when spoken. Lists and multi-line answers are left alone."""
+    if "\n" in text:
+        return text
+    text = _GLUED.sub(r"\1 ", text)
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    kept, gists = [], []
+    for p in parts:
+        g = _gist(p)
+        nums = set(re.findall(r"\d+(?:\.\d+)?", p))
+        if g and any(len(g & h) / len(g | h) >= 0.6 and nums == n for h, n in gists):   # different figures: not a repeat
+            continue
+        kept.append(p)
+        gists.append((g, nums))
+    return " ".join(kept)
 
 
 NO_BRAIN_MSG = "I can't reach any of my brains right now. Check your internet connection, or start Ollama for offline use."
