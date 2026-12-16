@@ -138,6 +138,17 @@ def main():
     # Health checks need to know which mode we're in before they run, so --text never requires a
     # working mic/Whisper model just to start (it was unconditionally checking both beforehand).
     logger = logging_config.setup(debug=args.debug)
+    if not args.text and not args.health_check:
+        # Before the health check: an older copy still running holds the mic and the port.
+        try:
+            note = lifecycle.stop_previous()
+        except lifecycle.AlreadyRunning as e:
+            print(f"({e})")
+            logger.warning("not starting: %s", e)
+            sys.exit(1)
+        if note:
+            print(f"({note})")
+        lifecycle.write_pid()            # straight away, so a copy started right after this one sees it
     hc = HealthCheck()
     if args.health_check:
         hc.check_all(voice_mode=True)
@@ -158,10 +169,6 @@ def main():
     voice = None
     request_queue = None
     if not args.text:
-        note = lifecycle.stop_previous()     # an older copy still running would hold the mic and the port
-        if note:
-            print(f"({note})")
-        lifecycle.write_pid()
         shutdown.add(lifecycle.remove_pid, "pid file")
         from .voice import Voice
         voice = Voice()
@@ -238,6 +245,7 @@ def main():
                 source = "phone" if respond is not None else ("voice" if voice else "text")
                 result = jarvis.handle(Request(text, source, conf, respond))
                 if result.quit:
+                    lifecycle.set_reason(f"you said {text!r}")
                     if voice and result.text:
                         try:
                             voice.speak(result.text, barge=False)   # say it, so silence isn't mistaken for "still listening"
@@ -276,13 +284,16 @@ def main():
                     except Exception:
                         pass   # the phone's request may have already timed out on its own; nothing more we can do
                 time.sleep(delay)
-    except (KeyboardInterrupt, EOFError):
-        pass
+    except KeyboardInterrupt:
+        lifecycle.set_reason("Ctrl+C was pressed")
+    except EOFError:
+        lifecycle.set_reason("the terminal's input was closed (end of input)")
     try:
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second Ctrl+C mustn't cut the cleanup short
     except (ValueError, OSError):
         pass
     shutdown.run()
+    print(f"(Stopping because {lifecycle.STOP_REASON or 'of no recorded reason, which is a bug: please send me this log'}.)")
     print("Bye.")
     tasks = getattr(tools.SERVICES, "tasks", None)
     if tasks is not None and getattr(tasks, "busy", lambda: False)():

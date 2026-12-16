@@ -8,8 +8,10 @@
   instead of lingering on a thread that never finishes.
 """
 import atexit
+import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -44,16 +46,87 @@ def _looks_like_jarvis(pid: int) -> bool:
     """The pid in the file may have been reused by an unrelated program since; only touch it if its
     command line is this assistant's."""
     try:
-        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout
+        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout
     except Exception:
         return False
     cmd = cmd.lower()
     return any(k in cmd for k in ("-m assistant", "assistant/__main__", "jarvis_launcher", "jarvis.app", "mac assistant"))
 
 
-def stop_previous(wait: float = 5.0) -> str:
+# Why this Jarvis is stopping. main() prints it before "Bye." so Jarvis never quits without saying why.
+STOP_REASON = ""
+
+# A running copy younger than this is never stopped: if one appeared that recently while you were starting me,
+# something is starting Jarvis again by itself, and stopping it would just start a fight where each copy keeps
+# stopping the other (the bug where Jarvis said "Bye." right after "Listening for 'hey jarvis'").
+TAKEOVER_GRACE = 20.0
+
+
+def set_reason(reason: str):
+    """Record why Jarvis is stopping. The first reason wins: a Ctrl+C after a takeover keeps the takeover."""
+    global STOP_REASON
+    if reason and not STOP_REASON:
+        STOP_REASON = reason
+        log.warning("stopping: %s", reason)
+
+
+class AlreadyRunning(Exception):
+    """Another Jarvis is running and this copy should leave it alone and exit, with this message."""
+
+
+def takeover_file() -> Path:
+    return config.HOME / "jarvis.takeover"
+
+
+def _ps(pid: int, field: str) -> str:
+    try:
+        return subprocess.run(["ps", "-ww", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=3).stdout.strip()
+    except Exception:
+        return ""
+
+
+def age_seconds(pid: int):
+    """How long the process has been running, from ps's etime ([[dd-]hh:]mm:ss). None if unknown."""
+    etime = _ps(pid, "etime")
+    m = re.fullmatch(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)", etime)
+    if not m:
+        return None
+    d, h, mi, s = (int(x) if x else 0 for x in m.groups())
+    return float(((d * 24 + h) * 60 + mi) * 60 + s)
+
+
+def started_by(pid: int) -> str:
+    """What started a process, in words: a Terminal shell, launchd (started automatically), or the parent's command."""
+    try:
+        ppid = int(_ps(pid, "ppid") or 0)
+    except ValueError:
+        ppid = 0
+    if ppid <= 1:
+        return "macOS itself (launchd), so something starts it automatically: a Login Item, a LaunchAgent or Jarvis.app"
+    cmd = _ps(ppid, "command")
+    name = os.path.basename(cmd.split()[0]).lstrip("-") if cmd else ""
+    if name in ("zsh", "bash", "sh", "fish", "login"):
+        return f"a Terminal window ({name}, process {ppid})"
+    if "launchd" in name:
+        return "macOS itself (launchd), so something starts it automatically: a Login Item, a LaunchAgent or Jarvis.app"
+    return f"{cmd[:90] or 'an unknown program'} (process {ppid})"
+
+
+def has_terminal() -> bool:
+    try:
+        return bool(sys.stdin) and sys.stdin.isatty()
+    except (ValueError, OSError):
+        return False
+
+
+def stop_previous(wait: float = 5.0, interactive=None) -> str:
     """If an earlier Jarvis is still running, ask it to quit (SIGTERM: it shuts down cleanly) and wait for it.
-    Returns what happened, for the startup log ("" when there was nothing to do)."""
+    Returns what happened, for the startup log ("" when there was nothing to do).
+
+    Raises AlreadyRunning instead of stopping the other copy when this copy has no terminal (a copy started in the
+    background never pushes out the one you're talking to), or when the other copy started moments ago (something
+    keeps restarting Jarvis: stopping it again would only make the two copies stop each other forever)."""
     path = pid_file()
     try:
         pid = int(path.read_text().strip())
@@ -64,6 +137,23 @@ def stop_previous(wait: float = 5.0) -> str:
     if not config.SINGLE_INSTANCE:
         return (f"An earlier Jarvis (process {pid}) is still running. Two at once will both answer you; "
                 f"stop it with Ctrl+C in its window or: kill {pid}")
+    who = started_by(pid)
+    if interactive is None:
+        interactive = has_terminal()
+    if not interactive:
+        raise AlreadyRunning(f"Another Jarvis (process {pid}, started by {who}) is already running. This copy has no "
+                             f"terminal, so it is leaving that one alone and stopping.")
+    age = age_seconds(pid)
+    if age is not None and age < TAKEOVER_GRACE:
+        raise AlreadyRunning(f"Another Jarvis (process {pid}) started only {int(age)} seconds ago, started by {who}. "
+                             f"Something is starting Jarvis again by itself, and stopping it would make the two copies "
+                             f"keep stopping each other. Stop that one first (Ctrl+C in its window, or: kill {pid}), "
+                             f"then start me again.")
+    try:
+        takeover_file().write_text(json.dumps({"pid": os.getpid(), "started_by": started_by(os.getpid()),
+                                               "at": time.time()}))
+    except OSError:
+        pass
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError as e:
@@ -73,7 +163,21 @@ def stop_previous(wait: float = 5.0) -> str:
         time.sleep(0.1)
     if _alive(pid):
         return f"An earlier Jarvis (process {pid}) didn't stop when asked. Run: kill -9 {pid}"
-    return f"Stopped an earlier Jarvis that was still running (process {pid})."
+    return (f"Stopped an earlier Jarvis that was still running (process {pid}, started by {who}). "
+            f"If you didn't start that one, it may start again by itself; this copy won't fight it.")
+
+
+def _signal_reason(signum) -> str:
+    if signum == getattr(signal, "SIGHUP", None):
+        return "the Terminal window was closed (SIGHUP)"
+    try:
+        note = json.loads(takeover_file().read_text())
+        if note.get("pid") != os.getpid() and time.time() - float(note.get("at", 0)) < 15:
+            return (f"a newer Jarvis (process {note.get('pid')}, started by {note.get('started_by')}) started and asked "
+                    f"this one to stop")
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return "another program asked Jarvis to stop (SIGTERM)"
 
 
 def write_pid():
@@ -122,6 +226,7 @@ class Shutdown:
         """SIGTERM/SIGHUP behave like Ctrl+C (KeyboardInterrupt in the main thread, so the main loop's normal
         exit path runs); atexit covers any other way out."""
         def as_interrupt(signum, frame):
+            set_reason(_signal_reason(signum))
             raise KeyboardInterrupt
         for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)):
             if sig is not None:
