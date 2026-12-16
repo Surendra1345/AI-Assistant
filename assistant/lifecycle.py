@@ -96,6 +96,9 @@ def age_seconds(pid: int):
     return float(((d * 24 + h) * 60 + mi) * 60 + s)
 
 
+_LAUNCHD = "macOS itself (launchd), so something starts it automatically: a Login Item, a LaunchAgent or Jarvis.app"
+
+
 def started_by(pid: int) -> str:
     """What started a process, in words: a Terminal shell, launchd (started automatically), or the parent's command."""
     try:
@@ -103,14 +106,71 @@ def started_by(pid: int) -> str:
     except ValueError:
         ppid = 0
     if ppid <= 1:
-        return "macOS itself (launchd), so something starts it automatically: a Login Item, a LaunchAgent or Jarvis.app"
+        own = _ps(pid, "command")
+        if "jarvis.app" in own.lower():
+            return "Jarvis.app, opened by macOS (from Finder, the Dock or a Login Item)"
+        return _LAUNCHD
     cmd = _ps(ppid, "command")
     name = os.path.basename(cmd.split()[0]).lstrip("-") if cmd else ""
     if name in ("zsh", "bash", "sh", "fish", "login"):
         return f"a Terminal window ({name}, process {ppid})"
     if "launchd" in name:
-        return "macOS itself (launchd), so something starts it automatically: a Login Item, a LaunchAgent or Jarvis.app"
+        return _LAUNCHD
     return f"{cmd[:90] or 'an unknown program'} (process {ppid})"
+
+
+_JARVIS_WORDS = re.compile(r"-m assistant|assistant/__main__|jarvis_launcher|jarvis\.app|mac assistant", re.I)
+
+
+def running_copies() -> list:
+    """Other Jarvis processes on this Mac: [(pid, started_by, command)]. This process is left out."""
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid, cmd = int(parts[0]), parts[1]
+        if pid == os.getpid() or not _JARVIS_WORDS.search(cmd) or "ps -axww" in cmd or "--doctor" in cmd or ".doctor" in cmd:
+            continue
+        found.append((pid, started_by(pid), cmd[:160]))
+    return found
+
+
+def auto_starts() -> list:
+    """What would start Jarvis by itself: [(what, how to turn it off)]. Only looks; changes nothing."""
+    import plistlib
+    found = []
+    for folder in (Path.home() / "Library" / "LaunchAgents", Path("/Library/LaunchAgents")):
+        try:
+            plists = sorted(folder.glob("*.plist"))
+        except OSError:
+            continue
+        for p in plists:
+            try:
+                with open(p, "rb") as f:
+                    d = plistlib.load(f)
+            except Exception:
+                continue
+            words = " ".join([str(d.get("Program", ""))] + [str(a) for a in d.get("ProgramArguments", []) or []])
+            if _JARVIS_WORDS.search(words) or re.search(r"jarvis", p.name, re.I):
+                sudo = "sudo " if str(folder).startswith("/Library") else ""
+                found.append((f"LaunchAgent {p} (runs: {words.strip()[:100]})",
+                              f'{sudo}launchctl bootout gui/$(id -u) "{p}"; {sudo}rm "{p}"'))
+    try:
+        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to get the name of every login item'],
+                           capture_output=True, text=True, timeout=10)
+        for name in (n.strip() for n in r.stdout.split(",")):
+            if name and re.search(r"jarvis|assistant", name, re.I):
+                found.append((f'Login Item "{name}"',
+                              f"System Settings > General > Login Items, select {name} and press minus, or run: "
+                              f"osascript -e 'tell application \"System Events\" to delete login item \"{name}\"'"))
+    except Exception:
+        pass
+    return found
 
 
 def has_terminal() -> bool:
@@ -163,8 +223,10 @@ def stop_previous(wait: float = 5.0, interactive=None) -> str:
         time.sleep(0.1)
     if _alive(pid):
         return f"An earlier Jarvis (process {pid}) didn't stop when asked. Run: kill -9 {pid}"
+    hint = (" To see what starts it and how to turn that off, run: python -m assistant --doctor"
+            if "launchd" in who or "Jarvis.app" in who else "")
     return (f"Stopped an earlier Jarvis that was still running (process {pid}, started by {who}). "
-            f"If you didn't start that one, it may start again by itself; this copy won't fight it.")
+            f"If you didn't start that one, it may start again by itself; this copy won't fight it.{hint}")
 
 
 def _signal_reason(signum) -> str:

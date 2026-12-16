@@ -4,6 +4,7 @@ import ast
 import math
 import operator
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
@@ -109,17 +110,132 @@ def _market() -> str:
     return "india" if str(getattr(config, "DEFAULT_COUNTRY_CODE", "")) == "91" else "us"
 
 
+class RateLimited(RuntimeError):
+    """Yahoo Finance answered 429 Too Many Requests on every host: wait before asking again."""
+
+
+# One market question asks Yahoo about 26 symbols at once. Asked all together (8 at a time, each retried on both hosts),
+# that burst is what made Yahoo answer 429 Too Many Requests. So: answers are reused for a few minutes, at most 3
+# requests run at once with a short gap between them, and after a 429 on every host nothing more is sent for a while
+# (the answers already saved are used instead), rather than every remaining symbol hitting the limit again.
+_FRESH = 300.0             # reuse an answer for 5 minutes
+_STALE = 6 * 3600.0        # while Yahoo is refusing, an answer up to 6 hours old is better than none (it carries its own time)
+_CACHE: dict = {}
+_LOCK = threading.Lock()
+_GATE = threading.BoundedSemaphore(3)
+_GAP = 0.15
+_state = {"last": 0.0, "cool_until": 0.0, "wait": 60.0}
+
+
+def reset_market_cache():
+    with _LOCK:
+        _CACHE.clear()
+        _state.update(last=0.0, cool_until=0.0, wait=60.0)
+
+
+def _cache_key(url: str, params: Optional[dict]) -> tuple:
+    import httpx
+    path = re.sub(r"https?://query[12]\.finance\.yahoo\.com", "", url)
+    # The fetcher's identity is part of the key, so a swapped-in fetcher (tests, a proxy) never sees another's answers.
+    return path, tuple(sorted((params or {}).items())), id(http_get_with_retry), id(getattr(httpx, "get", None))
+
+
+def _pace():
+    """Space requests _GAP apart. Never waits more than a second, even if the clock jumped or sleeps were skipped."""
+    with _LOCK:
+        now = time.time()
+        start = min(max(now, _state["last"]), now + 1.0)
+        _state["last"] = start + _GAP
+    if start > now:
+        time.sleep(start - now)
+
+
+def _limited(e: Exception) -> bool:
+    return "429" in str(e) or "too many requests" in str(e).lower()
+
+
 def _get_json(url: str, params: Optional[dict] = None) -> dict:
-    """GET Yahoo JSON, trying the second Yahoo host when the first refuses (429, 401, 5xx or no connection)."""
+    """GET Yahoo JSON, trying the second Yahoo host when the first refuses (429, 401, 5xx or no connection).
+    Answers are reused for 5 minutes, and while Yahoo is rate limiting, saved answers are used instead of asking again."""
+    key = _cache_key(url, params)
+    now = time.time()
+    hit = _CACHE.get(key)
+    if hit and now - hit[0] < _FRESH:
+        return hit[1]
+    if now < _state["cool_until"]:
+        if hit and now - hit[0] < _STALE:
+            return hit[1]
+        raise RateLimited(f"Yahoo Finance is limiting requests (429 Too Many Requests), so I'm not asking again for "
+                          f"{int(_state['cool_until'] - now) + 1}s")
     last: Exception = RuntimeError("no market data host tried")
+    refused = 0
     for host in _HOSTS:
         try:
-            r = http_get_with_retry(re.sub(r"query[12]\.finance\.yahoo\.com", host, url), params=params,
-                                    headers=_HDR, timeout=15)
-            return r.json()
+            with _GATE:
+                _pace()
+                r = http_get_with_retry(re.sub(r"query[12]\.finance\.yahoo\.com", host, url), params=params,
+                                        headers=_HDR, timeout=15, attempts=2)
+            j = r.json()
+            with _LOCK:
+                _CACHE[key] = (time.time(), j)
+                _state["wait"] = 60.0
+            return j
         except Exception as e:
             last = e
+            refused += _limited(e)
+    if refused == len(_HOSTS):
+        with _LOCK:
+            _state["cool_until"] = time.time() + _state["wait"]
+            wait, _state["wait"] = _state["wait"], min(_state["wait"] * 2, 600.0)
+        if hit and time.time() - hit[0] < _STALE:
+            return hit[1]
+        raise RateLimited(f"Yahoo Finance said 429 Too Many Requests on both of its servers, so I'll wait {int(wait)}s "
+                          f"before asking again ({str(last)[:120]})")
+    if hit and time.time() - hit[0] < _STALE:
+        return hit[1]
     raise last
+
+
+# ---- a second source for US stocks and indices when Yahoo is rate limiting: Stooq's free daily CSV (no key)
+_STOOQ_INDEX = {"^GSPC": "^spx", "^IXIC": "^ndq", "^DJI": "^dji"}
+_STOOQ_DAYS = {"5d": 7, "1mo": 31, "3mo": 93, "6mo": 186, "1y": 366, "2y": 731, "5y": 1827}
+
+
+def _stooq_symbol(symbol: str) -> Optional[str]:
+    if symbol in _STOOQ_INDEX:
+        return _STOOQ_INDEX[symbol]
+    if re.fullmatch(r"[A-Z]{1,5}", symbol):
+        return symbol.lower() + ".us"
+    return None                       # Indian (.NS/.BO), crypto, futures: Stooq doesn't carry them reliably
+
+
+def _stooq_history(symbol: str, rng: str, interval: str) -> dict:
+    code = _stooq_symbol(symbol)
+    if not code:
+        raise ValueError(f"no second source for {symbol}")
+    import datetime as _dt
+    r = http_get_with_retry("https://stooq.com/q/d/l/", params={"s": code, "i": "w" if interval == "1wk" else "d"},
+                            headers=_HDR, timeout=15, attempts=2)
+    lines = [ln for ln in (r.text or "").strip().splitlines() if ln.strip()]
+    if not lines or not lines[0].lower().startswith("date,"):
+        raise ValueError(f"Stooq had no data for {symbol} ({(lines[0] if lines else 'empty')[:80]})")
+    head = [h.strip().lower() for h in lines[0].split(",")]
+    at = head.index("close")
+    rows = []
+    for ln in lines[1:]:
+        f = ln.split(",")
+        try:
+            day = _dt.datetime.strptime(f[0], "%Y-%m-%d").replace(tzinfo=_dt.timezone.utc)
+            rows.append((int(day.timestamp()) + 20 * 3600, float(f[at])))     # about the US close
+        except (ValueError, IndexError):
+            continue
+    cutoff = time.time() - _STOOQ_DAYS.get(rng, 93) * 86400
+    rows = [x for x in rows if x[0] >= cutoff]
+    if len(rows) < 2:
+        raise ValueError(f"Not enough price history for {symbol}.")
+    return {"symbol": symbol, "name": symbol, "currency": "USD", "price": rows[-1][1], "closes": [c for _, c in rows],
+            "stamps": [t for t, _ in rows], "last_bar": rows[-1][0], "time": rows[-1][0], "offset": 0, "tz": "",
+            "period": {}, "source": "Stooq (Yahoo was rate limiting)"}
 
 
 def _search(name: str) -> list:
@@ -161,7 +277,13 @@ def _resolve(name: str) -> str:
 
 
 def _history(symbol: str, rng: str = "3mo", interval: str = "1d") -> dict:
-    j = _get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}", {"range": rng, "interval": interval})
+    try:
+        j = _get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}", {"range": rng, "interval": interval})
+    except RateLimited as e:
+        try:
+            return _stooq_history(symbol, rng, interval)
+        except Exception:
+            raise e from None
     err = (j.get("chart") or {}).get("error")
     res = ((j.get("chart") or {}).get("result") or [None])[0]
     if not res:
