@@ -82,8 +82,8 @@ class HealthCheck:
         if vol is not None and vol < config.MIN_INPUT_VOLUME:
             self.issues.append(
                 f"! Your Mac's microphone level is low ({vol} out of 100), so I hear your voice very faintly and "
-                "miss words. Raise it: System Settings > Sound > Input > Input volume, about three quarters of "
-                "the way, then talk and watch the level bars move.")
+                "miss words. Raise it: System Settings > Sound > Input > Input volume, to about 90, then talk and "
+                "watch the level bars move.")
 
     def _check_accessibility(self):
         """Not fatal: everything else works. But without it typing, WhatsApp send and media keys fail, so say so now
@@ -138,7 +138,10 @@ class HealthCheck:
             return
         try:
             from faster_whisper import WhisperModel
-            print(f"✓ Whisper: {config.WHISPER_MODEL} (downloads on first use; 'python -m assistant --hearing-test' compares models on your voice)")
+            if config.STT_ENGINE == "parakeet":
+                print(f"✓ Whisper: {config.WHISPER_MODEL} (the backup; STT_ENGINE=parakeet picks Parakeet to hear you)")
+            else:
+                print(f"✓ Whisper: {config.WHISPER_MODEL} (downloads on first use; 'python -m assistant --hearing-test' compares models on your voice)")
         except ImportError:
             self.issues.append("❌ Whisper: faster_whisper not installed")
             self.ok = False

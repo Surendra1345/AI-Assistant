@@ -433,10 +433,20 @@ class Voice:
                       f"If you were talking, {self._raise_input_tip()}")
 
     def _raise_input_tip(self) -> str:
+        """What to do about a faint voice, fitted to the Mac's real input volume: telling someone at 82 out of 100
+        to raise it "about three quarters of the way" would be wrong."""
         vol = macos.input_volume() if macos.IS_MAC else None
+        if self.ptt_mode != "off":
+            ptt = f"hold {self.ptt_display} while you talk (push to talk hears you however quietly you speak)"
+        else:
+            ptt = "turn on push to talk (PUSH_TO_TALK=on in .env), which hears you however quietly you speak"
+        if vol is not None and vol >= config.HIGH_INPUT_VOLUME:
+            return (f"your Mac's input volume is already {vol} out of 100, so raising it won't help much. Speak a little "
+                    f"closer to the Mac and face it, or {ptt}. 'python -m assistant.micdiag' measures your voice and "
+                    f"checks whether something is turning the microphone down")
         now = f" (it's at {vol} out of 100)" if vol is not None else ""
         return ("your Mac's microphone level is probably low: raise System Settings > Sound > Input > Input volume"
-                f"{now}, about three quarters of the way, or speak a little closer")
+                f"{now} to about 90, or speak a little closer, or {ptt}")
 
     def note_faint(self):
         """Once a run: words came through, but your voice reached the mic at a fraction of the usual level, so the
@@ -830,7 +840,9 @@ class Voice:
             # Say what's actually true right now, not a fixed message every time: if the follow-up
             # window is still open, the user does NOT need to repeat the wake word, and they should
             # be told so instead of seeing the same "say hey jarvis" prompt regardless of state.
-            line = (f"Listening for '{config.WAKE_WORD.replace('_', ' ')}' (say it, then your request). Or press Enter, then just talk."
+            alt = (f"Or hold {self.ptt_display} and talk." if self.ptt_mode == "on"
+                   else "Or press Enter, then just talk.")
+            line = (f"Listening for '{config.WAKE_WORD.replace('_', ' ')}' (say it, then your request). {alt}"
                     if expecting_wake else "(still listening - just talk, no need for the wake word yet)")
             if line != self._last_prompt:                # once per change, not every 10 s while nobody talks
                 print(line)

@@ -91,6 +91,9 @@ MIC_THRESHOLD_CAP = float(os.environ.get("MIC_THRESHOLD_CAP", "0.012"))   # spee
 # Below this macOS input volume (0 to 100) the startup check says the mic is turned down: speech then reads around
 # 0.001 to 0.003, a tenth of the usual level, and Whisper misses words.
 MIN_INPUT_VOLUME = int(os.environ.get("MIN_INPUT_VOLUME", "50") or 50)
+# At or above this input volume, a faint voice isn't the setting's fault: Jarvis suggests speaking closer or push to
+# talk instead of "raise the input volume".
+HIGH_INPUT_VOLUME = int(os.environ.get("HIGH_INPUT_VOLUME", "75") or 75)
 # A recording whose typical level is under this is a sign the mic is turned down (said once per run).
 FAINT_LEVEL = float(os.environ.get("FAINT_LEVEL", "0.004"))
 # Mid-conversation (no wake word) Whisper must be at least this confident (avg log-prob; 0 = certain).

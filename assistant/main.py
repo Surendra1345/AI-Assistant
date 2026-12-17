@@ -198,7 +198,14 @@ def main():
             shutdown.add(voice.close, "speech")
         ptt_note = voice.start_push_to_talk() if hasattr(voice, "start_push_to_talk") else ""
         if ptt_note:
-            print(ptt_note)
+            print(("✓ " if getattr(voice, "ptt_mode", "off") != "off" else "! ") + ptt_note)
+        elif hasattr(voice, "start_push_to_talk"):
+            from . import hotkey
+            try:
+                key = hotkey.parse(config.PTT_KEY).display
+            except ValueError:
+                key = config.PTT_KEY
+            print(f"Push to talk: off. To hold {key} and talk, add PUSH_TO_TALK=on to .env and start me again.")
         if getattr(voice, "stt_engine", "whisper") == "parakeet":
             from . import parakeet
             why = parakeet.problem()
@@ -238,10 +245,13 @@ def main():
         if getattr(voice, "ptt_mode", "off") == "only":
             print(f"Hold {voice.ptt_display} and talk; let go when you're done. {talk_over} Say 'shut down' to quit.")
         elif voice.using_speakers():
+            hold = (f" Or hold {voice.ptt_display} and talk, no wake word needed."
+                    if getattr(voice, "ptt_mode", "off") == "on" else "")
             print(f"Using the laptop speakers: say '{config.WAKE_WORD.replace('_', ' ')}' to start, then keep talking without it until "
-                  f"you've been quiet a while or say 'thanks' or 'goodbye'. {talk_over} Say 'shut down' to quit.")
+                  f"you've been quiet a while or say 'thanks' or 'goodbye'.{hold} {talk_over} Say 'shut down' to quit.")
         else:
-            print(f"Headphones detected: keep chatting without the wake word. {talk_over} Say 'shut down' to quit.")
+            hold = (f" Hold {voice.ptt_display} to talk any time." if getattr(voice, "ptt_mode", "off") == "on" else "")
+            print(f"Headphones detected: keep chatting without the wake word.{hold} {talk_over} Say 'shut down' to quit.")
     print("Ready. Say or type 'quit' to exit.")
     greet(voice)
     failures = 0
