@@ -285,6 +285,12 @@ def main():
                 failures += 1
                 delay = min(2 * failures, 15)
                 print(f"(hiccup: {type(e).__name__}: {str(e)[:120]}. Retrying in {delay}s...)")
+                if voice and respond is None and failures == 1:
+                    # Say it, once per run of trouble: otherwise a request that failed just looks ignored.
+                    try:
+                        voice.speak("Sorry, something went wrong there. Give me a moment, then say that again.", barge=False)
+                    except Exception:
+                        pass
                 if respond is not None:
                     # A phone request was mid-flight when this broke: its HTTP call is blocked on
                     # next_item(timeout=90) in webserver.py. Without this it would just hang for

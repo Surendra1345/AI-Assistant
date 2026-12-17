@@ -21,6 +21,7 @@ class HealthCheck:
         self._check_api_key()
         if macos.IS_MAC:
             self._check_mail_permission()
+            self._check_accessibility()
         self._check_ollama() if config.BRAIN_ORDER and "ollama" in config.BRAIN_ORDER else None
         return self.ok
 
@@ -72,6 +73,16 @@ class HealthCheck:
                     "external one, then restart. 'python -m assistant.doctor' lists the devices it can see."
                 )
                 self.ok = False
+
+    def _check_accessibility(self):
+        """Not fatal: everything else works. But without it typing, WhatsApp send and media keys fail, so say so now
+        rather than when you're waiting on a message to go."""
+        if not macos.accessibility_ok(max_age=0):
+            self.issues.append("! Accessibility is off for Terminal, so I can't type, press send in WhatsApp or use media "
+                               "keys. Turn it on: System Settings > Privacy & Security > Accessibility > Terminal, "
+                               "then restart Terminal.")
+        else:
+            print("✓ Accessibility: on (typing, WhatsApp send)")
 
     def _check_api_key(self):
         """API keys: Anthropic or Groq."""

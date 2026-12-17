@@ -67,7 +67,7 @@ def test_the_log_conversation_asks_once_and_searches_whatsapp(approvals, monkeyp
     monkeypatch.setattr(macos, "osascript", lambda script, *args, **k: typed.append(args) or "typed")
     out = router.route(core.tidy("Okay, send high message to Ramya"))
     assert len(approvals) == 1 and "search WhatsApp for Ramya" in approvals[0] and '"Hi"' in approvals[0]
-    assert typed == [("Ramya", "Hi")]
+    assert [a for a in typed if a] == [("Ramya", "Hi")]     # (the Accessibility check passes no arguments)
     assert "number" not in out.split("add Ramya")[0]          # no asking for a number first
     assert "press Enter" in out
 

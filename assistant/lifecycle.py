@@ -180,6 +180,27 @@ def has_terminal() -> bool:
         return False
 
 
+def _pause_login_copies(wait: float) -> str:
+    """Jarvis started in Terminal: unload any LaunchAgent copy that's running (it stays off until the next login), so
+    macOS can't start it again a few seconds later and the two don't take turns pushing each other off the mic."""
+    from . import autostart, macos
+    if not macos.IS_MAC:
+        return ""
+    try:
+        stepped = autostart.step_aside()
+    except Exception as e:
+        logging.getLogger("lifecycle").info("couldn't pause the login copy: %s", e)
+        return ""
+    if not stepped:
+        return ""
+    deadline = time.time() + wait
+    while time.time() < deadline and any(_alive(pid) for _, pid in stepped):
+        time.sleep(0.1)
+    pids = ", ".join(str(pid) for _, pid in stepped)
+    return (f"Paused the Jarvis that runs in the background (process {pids}) so it doesn't fight this one over the "
+            f"microphone. It starts again at your next login.")
+
+
 def stop_previous(wait: float = 5.0, interactive=None) -> str:
     """If an earlier Jarvis is still running, ask it to quit (SIGTERM: it shuts down cleanly) and wait for it.
     Returns what happened, for the startup log ("" when there was nothing to do).
@@ -187,19 +208,20 @@ def stop_previous(wait: float = 5.0, interactive=None) -> str:
     Raises AlreadyRunning instead of stopping the other copy when this copy has no terminal (a copy started in the
     background never pushes out the one you're talking to), or when the other copy started moments ago (something
     keeps restarting Jarvis: stopping it again would only make the two copies stop each other forever)."""
+    if interactive is None:
+        interactive = has_terminal()
+    paused = _pause_login_copies(wait) if interactive and config.SINGLE_INSTANCE else ""
     path = pid_file()
     try:
         pid = int(path.read_text().strip())
     except (OSError, ValueError):
-        return ""
+        return paused
     if pid == os.getpid() or not _alive(pid) or not _looks_like_jarvis(pid):
-        return ""
+        return paused
     if not config.SINGLE_INSTANCE:
         return (f"An earlier Jarvis (process {pid}) is still running. Two at once will both answer you; "
                 f"stop it with Ctrl+C in its window or: kill {pid}")
     who = started_by(pid)
-    if interactive is None:
-        interactive = has_terminal()
     if not interactive:
         raise AlreadyRunning(f"Another Jarvis (process {pid}, started by {who}) is already running. This copy has no "
                              f"terminal, so it is leaving that one alone and stopping.")
