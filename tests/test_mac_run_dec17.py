@@ -310,3 +310,53 @@ def test_doctor_points_his_agent_at_autostart(monkeypatch, home):
     d.auto_start()
     fix = " ".join(str(x) for x in d.results[-1])
     assert "--autostart on" in fix and "--autostart off" in fix
+
+
+# ------------------------------------------------------------------ trouble is said out loud, once
+
+def test_a_failed_turn_is_said_out_loud_once_then_it_carries_on(monkeypatch):
+    from assistant import main
+    from assistant.safety import Approvals
+    spoken = []
+    events = iter([OSError("Internal PortAudio error"), OSError("Internal PortAudio error"), "quit"])
+
+    class V:
+        visualizer = None
+        interactive = None
+
+        def listen(self):
+            e = next(events)
+            if isinstance(e, Exception):
+                raise e
+            return e
+
+        def using_speakers(self):
+            return True
+
+        def speak(self, t, barge=True):
+            spoken.append(t)
+
+        def confirm(self, d):
+            return True
+
+    import assistant.voice as voicemod
+    monkeypatch.setattr(voicemod, "Voice", V)
+    monkeypatch.setattr(config, "REMOTE_ACCESS", False)
+    monkeypatch.setattr(config, "SHOW_VISUALIZER", False)
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    monkeypatch.setattr(main, "build", lambda voice=None, shutdown=None: (NS(run=lambda t, confidence=1.0: f"reply to {t}"), Approvals(lambda *a: None)))
+    monkeypatch.setattr(main, "greet", lambda v=None: None)
+    monkeypatch.setattr(main, "HealthCheck", lambda: NS(check_all=lambda **kw: True, report=lambda: None))
+    monkeypatch.setattr("sys.argv", ["assistant"])
+    with pytest.raises(SystemExit):
+        main.main()
+    sorry = [t for t in spoken if "went wrong" in t]
+    assert len(sorry) == 1                                   # two failures in a row: said once, not twice
+
+
+def test_startup_says_accessibility_is_off_without_stopping(monkeypatch, capsys):
+    from assistant.health import HealthCheck
+    monkeypatch.setattr(macos, "accessibility_ok", lambda max_age=10.0: False)
+    hc = HealthCheck()
+    hc._check_accessibility()
+    assert hc.ok and any("Accessibility is off" in i and "Privacy & Security > Accessibility" in i for i in hc.issues)
