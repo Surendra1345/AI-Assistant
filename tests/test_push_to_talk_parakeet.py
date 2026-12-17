@@ -395,3 +395,66 @@ def test_doctor_checks_the_push_to_talk_shortcut(monkeypatch):
     monkeypatch.setattr(hotkey, "build", lambda: ("/Users/s/Assistant/bin/jarvis-hotkey", ""))
     d.push_to_talk()
     assert d.results[-1][0] == doctor.OK and "Control+Space" in d.results[-1][2]
+
+
+# ---------------------------------------------------------------- mic level advice (Dec 17, input volume at 82)
+
+def _tip(monkeypatch, volume, ptt="off"):
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos, "input_volume", lambda: volume)
+    v = Voice()
+    v.ptt_mode, v.ptt_display = ptt, "Control+Space"
+    return v._raise_input_tip()
+
+
+def test_a_high_input_volume_is_not_told_to_go_up(monkeypatch):
+    tip = _tip(monkeypatch, 82)
+    assert "already 82 out of 100" in tip and "three quarters" not in tip
+    assert "closer" in tip and "PUSH_TO_TALK=on" in tip and "micdiag" in tip
+
+
+def test_a_high_input_volume_with_push_to_talk_names_the_shortcut(monkeypatch):
+    assert "hold Control+Space" in _tip(monkeypatch, 90, ptt="on")
+
+
+def test_a_low_input_volume_is_told_to_go_up(monkeypatch):
+    tip = _tip(monkeypatch, 40)
+    assert "it's at 40 out of 100" in tip and "about 90" in tip
+
+
+def test_the_listening_line_names_the_shortcut_when_push_to_talk_is_on(monkeypatch):
+    import inspect
+    src = inspect.getsource(Voice)
+    assert 'f"Or hold {self.ptt_display} and talk."' in src
+
+
+def test_speech_level_ignores_the_pauses_between_words():
+    from assistant import micdiag
+    quiet = np.zeros(1600 * 3, dtype="float32")
+    word = np.full(1600 * 2, 0.02, dtype="float32")
+    a = np.concatenate([quiet, word, quiet, word, quiet])       # more pause than speech, like real talk
+    assert micdiag.speech_level(a) == pytest.approx(0.02, rel=0.05)
+    assert micdiag.speech_level(np.zeros(100)) == 0.0
+
+
+def test_mic_check_says_when_voice_processing_turns_the_mic_down():
+    from assistant import micdiag
+    lines = " ".join(micdiag.verdict(0.006, idle=0.002, processed=0.01, volume=82))
+    assert "3.0 times quieter" in lines and "ECHO_CANCEL=0" in lines
+
+
+def test_mic_check_clears_voice_processing_when_it_changes_nothing():
+    from assistant import micdiag
+    lines = " ".join(micdiag.verdict(0.003, idle=0.003, volume=82))
+    assert "didn't turn your microphone down" in lines and "ECHO_CANCEL=0" not in lines
+    assert "already 82 out of 100" in lines and "push to talk" in lines
+
+
+def test_mic_check_at_low_volume_says_raise_it():
+    from assistant import micdiag
+    assert "about 90" in " ".join(micdiag.verdict(0.002, volume=40))
+
+
+def test_mic_check_spots_a_blocked_mic():
+    from assistant import micdiag
+    assert "blocking the mic" in micdiag.verdict(0.0)[0]
