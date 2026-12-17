@@ -208,7 +208,30 @@ def test_unavailable_echo_cancelling_is_explained_once(monkeypatch, capsys):
     assert e.ready.wait(2)
     assert e.get() is None and e.get() is None
     out = capsys.readouterr().out
-    assert out.count("works best with headphones") == 1 and "Swift compiler" in out
+    assert out.count("isn't working on this Mac right now") == 1 and "Swift compiler" in out and "say 'stop'" in out
+
+
+def test_echo_cancelling_gets_one_fresh_start_before_it_is_switched_off(monkeypatch, capsys):
+    """His Mac: "couldn't start audio ... error -10875". A new helper process (a fresh audio engine) is tried once;
+    if that fails too, it is off for the run and said once, in plain words."""
+    monkeypatch.setattr(macaudio.macos, "IS_MAC", True)
+    monkeypatch.setattr(config, "ECHO_CANCEL", "auto")
+    monkeypatch.setattr(macaudio, "build", lambda force=False: ("/fake/jarvis-audio", ""))
+    started = []
+
+    class FakeHelper:
+        def __init__(s, path): started.append(s); s.error = ""
+        def alive(s): return True
+        def quit(s): pass
+    monkeypatch.setattr(macaudio, "Helper", FakeHelper)
+    e = macaudio.EchoFree()
+    assert e.ready.wait(2) and len(started) == 1
+    e.failed("macOS voice processing didn't start (error -10875)")
+    assert e.retry() and len(started) == 2 and e.get() is started[1]
+    e.failed("macOS voice processing didn't start (error -10875)")
+    assert not e.retry() and e.get() is None and e.get() is None
+    out = capsys.readouterr().out
+    assert out.count("isn't working on this Mac right now") == 1 and "-10875" in out
 
 
 # ------------------------------------------------------------------ talking over it, end to end through speak()

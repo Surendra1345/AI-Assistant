@@ -132,7 +132,12 @@ def main():
                     help="check the mic, Whisper, Groq, voices and macOS permissions, say what to fix, and exit")
     ap.add_argument("--autostart", nargs="?", const="status", choices=["on", "off", "status"],
                     help="on: start Jarvis at login and again after a crash; off: stop that; status: show it")
+    ap.add_argument("--hearing-test", action="store_true",
+                    help="read a few lines out loud and see which Whisper model hears you best, and how fast")
     args = ap.parse_args()
+    if args.hearing_test:
+        from . import hearing
+        sys.exit(hearing.main())
     if args.doctor:
         from . import doctor
         sys.exit(doctor.main([]))

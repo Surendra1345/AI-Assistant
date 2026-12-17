@@ -24,6 +24,7 @@ import logging
 import random
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -50,16 +51,37 @@ QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 # How people actually talk: "uh, open Spotify", "okay okay set a timer", "Jarvis, can you open Chrome please",
 # "wait wait". Whisper writes all of that down, and the quick checks below (quit, stop, the fast routes) only
 # know the clean form, so "uh shut down" went to the AI and "uh open Spotify" cost an AI call.
-_LEAD = re.compile(r"^(?:\W*\b(?:uh+|um+|umm+|mm+|hmm+|er+|ah+|so|okay|ok|alright|hey|hi|hello|yeah|yes|actually|"
+_LEAD = re.compile(r"^(?:\W*\b(?:uh+|um+|umm+|mm+|hmm+|er+|ah+|so|okay|ok|alright|hey|hi|hello|yeah|yes|actually|again|well|"
                    r"listen|just|please|kindly|can you|could you|would you|will you|can u|" + _NAME + r")\b)+\W*", re.I)
 _TAIL = re.compile(r"(?:\W+\b(?:please|na|yaar|man|bro|now|for me|" + _NAME + r")\b)+\W*$", re.I)
 _REPEAT = re.compile(r"\b([A-Za-z]+(?:'[a-z]+)?)(?:\W+\1\b)+", re.I)
 
 
+# What Whisper writes for what you said: "what's up" for WhatsApp, "mrs." for "message". Fixed only where the rest of
+# the sentence makes it plain ("open what's up", "what's up and send hi to Ramya"), so "what's up?" is still a hello.
+_HEARD_AS = [
+    (re.compile(r"\b(?:what'?s|whats)\s*up\b(?=\W+(?:and\s+)?(?:then\s+)?(?:send|message|text|msg|tell|call)\b)", re.I), "WhatsApp"),
+    (re.compile(r"\b(open|on|in|via|using|through|launch|to)\s+(?:what'?s|whats)\s*up\b", re.I), r"\1 WhatsApp"),
+    (re.compile(r"\b(?:what'?s|whats)\s*up\s+(?=message\b)", re.I), "WhatsApp "),
+    (re.compile(r"\b(hi|hello|hey|good morning|good night)\s+(?:mrs|mr|miss|messes|massage)\b\.?(?=\s+to\b)", re.I), r"\1 message"),
+]
+
+
+# Words that make a request DO something, so a misheard one is worth checking before acting on it.
+_ACTION = re.compile(r"\b(open|launch|start|close|quit|send|message|text|whatsapp|call|search|google|look\s+up|play|pause|"
+                     r"delete|remove|move|email|mail|book|buy|pay|order|set|turn|mute|type|post|share|schedule|cancel)\b", re.I)
+
+
+def heard_as(text: str) -> str:
+    for pat, repl in _HEARD_AS:
+        text = pat.sub(repl, text)
+    return text
+
+
 def tidy(text: str) -> str:
     """The request without spoken padding: leading fillers and wake words, words said twice, a trailing please.
     Returns the original if nothing would be left ("okay", "yeah"), so short answers keep their meaning."""
-    t = re.sub(r"\s*\b(?:uh+|um+|umm+|er+)\b,?", "", (text or "").strip(), flags=re.I)     # "a timer for uh 10 minutes"
+    t = re.sub(r"\s*\b(?:uh+|um+|umm+|er+)\b,?", "", heard_as((text or "").strip()), flags=re.I)     # "a timer for uh 10 minutes"
     t = _REPEAT.sub(r"\1", t)
     t = _TAIL.sub("", _LEAD.sub("", t)).strip()
     return t if re.search(r"[A-Za-z0-9]", t) else (text or "").strip()
@@ -91,6 +113,7 @@ class Jarvis:
         # One request at a time: the conversation history and the approval prompt are shared, so a
         # phone message must not run in the middle of a spoken one (or swap whose yes/no is asked).
         self._lock = threading.RLock()
+        self._unsure = ("", 0.0)       # "Did you say ...?": the words it wasn't sure of, and when it asked
 
     # ------------------------------------------------------------ deciding
 
@@ -143,14 +166,68 @@ class Jarvis:
                 # nobody may be listening (otherwise the phone just waits and times out).
                 self.approvals.interactive_confirm = ask
             try:
+                if req.source == "voice":
+                    asked = self._check_unsure(req, clean)
+                    if isinstance(asked, Reply):
+                        return asked
+                    if asked is not None:                        # "yes" to "Did you say ...?": do what was said
+                        req, clean = asked, tidy(asked.text)
                 fast = router.route(clean)
                 if fast is not None:
                     log.info("route=fast source=%s", req.source)
                     return Reply(fast, "fast")
+                if req.source in LOCAL and (vague := self._one_word(clean)):
+                    return Reply(vague, "clarify")
                 log.info("route=agent source=%s", req.source)
-                return Reply(self.agent.run(req.text, req.confidence), "agent")
+                return Reply(self.agent.run(heard_as(req.text), req.confidence), "agent")
             finally:
                 self.approvals.interactive_confirm = previous
+
+    # ------------------------------------------------------------ not sure what was said
+
+    _YES = re.compile(r"^\W*(?:yes|yeah|yep|yup|ya|correct|right|that'?s right|exactly|sure|ok(?:ay)?|i did)\b", re.I)
+    _NO = re.compile(r"^\W*(?:no|nope|nah|wrong|not really|i didn'?t)\b", re.I)
+    UNSURE_SECONDS = 30
+
+    def _check_unsure(self, req: Request, clean: str):
+        """Whisper wasn't sure of the words: ask "Did you say ...?" instead of acting on a guess (it once searched
+        for "8 bus carriers"). A yes runs what it heard; a no asks you to say it again; anything else is a new request.
+        Returns a Reply to say, a Request to run instead, or None to carry on as usual."""
+        said, at = self._unsure
+        self._unsure = ("", 0.0)
+        if said and time.time() - at < self.UNSURE_SECONDS:
+            if self._YES.match(clean):
+                return Request(said, req.source, 1.0, req.respond)
+            if self._NO.match(clean):
+                return Reply("Sorry about that. Please say it again.", "clarify")
+        if (req.confidence <= config.ASK_BELOW_CONFIDENCE and len(clean.split()) >= 2 and not router.is_answer(clean)
+                and _ACTION.search(clean)):
+            # Only for something that would DO something (open, send, search...): acting on a misheard command is the
+            # costly mistake. Chat and Whisper's noise ("Thanks for watching") go on as before.
+            self._unsure = (clean, time.time())
+            log.info("unsure (confidence %.2f): %r", req.confidence, clean[:200])
+            return Reply(f'I\'m not sure I heard that right. Did you say "{clean}"?', "clarify")
+        return None
+
+    # One word on its own ("Videos", "virtual") is usually half a request or a mishearing. Guessing at it once ran a
+    # file search that hit a macOS permission; asking costs one short answer. Words that are whole requests by
+    # themselves, and answers to a question Jarvis just asked, go through as usual.
+    _WHOLE = re.compile(r"^(?:hi+|hello|hey|thanks|help|weather|news|joke|time|date|today|tomorrow|yes|no|yeah|nope|sure|"
+                        r"okay|ok|maybe|why|what|how|who|where|when|again|repeat|continue|more|status|briefing|music)$", re.I)
+
+    _NOT_A_THING = re.compile(r"^(?:uh+|um+|hmm+|mm+|ah+|oh+|er+|huh|you|the|a|an|and|but|so|then|na|yaar|bro|man|"
+                              r"please|jarvis|well|right|fine|cool|nice|great|good|wow|oops|sorry)$", re.I)
+
+    def _one_word(self, clean: str) -> str:
+        word = clean.strip(" .!?,")
+        if (not re.fullmatch(r"[A-Za-z][A-Za-z'-]{2,30}", word) or self._WHOLE.match(word) or self._NOT_A_THING.match(word)
+                or _ACTION.fullmatch(word)):
+            return ""                       # a filler, a greeting, or a verb on its own ("open"): the AI asks "open what?"
+        history = getattr(self.agent, "history", None) or []
+        last = next((h.get("content") for h in reversed(history) if isinstance(h, dict) and h.get("role") == "assistant"), "")
+        if isinstance(last, str) and last.rstrip().endswith("?"):
+            return ""                                    # an answer to the question just asked
+        return f"{word.capitalize()}? Tell me a bit more, like \"open {word.lower()}\" or \"search for {word.lower()}\"."
 
     def _approval(self, req: Request) -> str:
         if req.source == "phone":

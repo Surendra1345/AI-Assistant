@@ -171,7 +171,7 @@ class Helper:
                 continue
             if word == "ERROR":
                 self.error = rest
-                log.warning("echo cancelling helper: %s", rest)
+                log.info("echo cancelling helper: %s", rest)     # EchoFree says it once, in plain words
             self.events.put((word, rest))
         for p in list(self._plays.values()):                 # the helper ended: nothing is playing any more
             p.done.set()
@@ -259,6 +259,7 @@ class EchoFree:
         self.why_not = ""
         self.ready = threading.Event()
         self._told = False
+        self._failures = 0
         if enabled():
             threading.Thread(target=self._prepare, daemon=True, name="jarvis-audio build").start()
         else:
@@ -287,16 +288,34 @@ class EchoFree:
             self.helper = h = None
         if h is None and self.why_not and not self._told and enabled():
             self._told = True
-            print(f"(Talking over me works best with headphones for now: {self.why_not}.)")
-            log.warning("echo cancellation off: %s", self.why_not)
+            print(f"(Talking over me on the laptop speakers isn't working on this Mac right now ({self.why_not}), so "
+                  f"I'll listen for you by loudness instead: say 'stop' or 'wait' clearly, press Enter, or use headphones.)")
+            log.info("echo cancellation off: %s", self.why_not)
         return h
 
     def failed(self, why: str):
-        """The helper misbehaved during a reply: stop using it for this run."""
+        """The helper misbehaved during a reply. The first time, start a fresh copy (a new process gets a fresh audio
+        engine, which clears the "-10875, couldn't set up" error macOS gives now and then); after that, stop using it
+        for this run and say so once."""
         h, self.helper = self.helper, None
-        self.why_not = why
         if h is not None:
             h.quit()
+        self._failures += 1
+        if self._failures == 1 and enabled():
+            try:
+                path, _ = build()
+                if path is not None:
+                    self.helper = Helper(path)
+                    log.info("echo cancelling helper restarted after: %s", why)
+                    return
+            except Exception as e:
+                log.info("echo cancelling helper couldn't restart: %s", e)
+        self.why_not = why
+        self._told = False
+
+    def retry(self) -> bool:
+        """After failed(): a fresh helper is running and can be tried for this same reply."""
+        return self.helper is not None
 
     def close(self):
         if self.helper is not None:

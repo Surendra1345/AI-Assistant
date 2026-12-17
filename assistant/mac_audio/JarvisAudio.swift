@@ -74,14 +74,34 @@ engine.connect(player, to: engine.mainMixerNode, format: nil)
 engine.prepare()
 var wanted = false   // between "begin" and "end"
 
+// Error -10875 (the audio unit failed to set up) can come from a device that was busy or changed just before:
+// reset the engine and try once more before giving up. The error's number goes in the message so the log shows it.
+func startEngine() -> String? {
+    do {
+        try engine.start()
+        return nil
+    } catch {
+        let first = error as NSError
+        engine.stop()
+        engine.reset()
+        engine.prepare()
+        do {
+            try engine.start()
+            return nil
+        } catch {
+            let second = error as NSError
+            return "\(second.localizedDescription) (error \(second.code); first try \(first.code))"
+        }
+    }
+}
+
 func begin() {
     wanted = true
     if engine.isRunning { event("READY 16000"); return }
-    do {
-        try engine.start()
+    if let why = startEngine() {
+        event("ERROR couldn't start audio: \(why)")
+    } else {
         event("READY 16000")
-    } catch {
-        event("ERROR couldn't start audio: \(error.localizedDescription)")
     }
 }
 
@@ -111,8 +131,8 @@ func play(_ id: String, _ path: String) {
         playerFormat = file.processingFormat
     }
     if !engine.isRunning {
-        do { try engine.start() } catch {
-            event("ERROR couldn't restart audio: \(error.localizedDescription)")
+        if let why = startEngine() {
+            event("ERROR couldn't restart audio: \(why)")
             event("DONE \(id)")
             return
         }

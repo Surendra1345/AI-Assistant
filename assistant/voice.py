@@ -21,6 +21,40 @@ from . import config, guard, macos, store
 
 log = logging.getLogger("voice")
 
+
+# Words Whisper should expect. Given as its "initial prompt", they make it far likelier to write "WhatsApp" rather than
+# "what's up", "careers" rather than "carriers", and your contacts' names as you spell them. Add your own (names,
+# companies, places) with WHISPER_HINTS in .env, comma separated; names you message are added as you go.
+_BASE_HINTS = ("Open Chrome and search for jobs and careers. Send a WhatsApp message to Ramya. Open Spotify, YouTube, "
+               "Gmail, LinkedIn, Safari, Finder. Set a timer. What's the weather? Yes, go ahead.")
+_learned_hints: list = []
+
+
+def add_hint(word: str):
+    w = " ".join((word or "").split())[:40]
+    if w and w.lower() not in (x.lower() for x in _learned_hints) and w.lower() not in _BASE_HINTS.lower():
+        _learned_hints.append(w)
+        del _learned_hints[:-20]
+
+
+def hints_prompt() -> str:
+    extra = [h.strip() for h in (config.WHISPER_HINTS or "").split(",") if h.strip()] + _learned_hints
+    return (_BASE_HINTS + (" " + ", ".join(extra[:30]) + "." if extra else ""))[:600]
+
+
+def _norm_words(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", "", (text or "").lower()).strip()
+
+
+def looks_repeated(text: str, min_times: int = 2) -> bool:
+    """Whisper's tell-tale on noise: one phrase over and over ("i'm getting my mouth wet. i'm getting my mouth wet.",
+    "no. no. no. no. no. no."). A phrase of 3+ words said twice, or any phrase min_times+ times (a short "no no" or
+    "okay okay okay" is how people really talk, so short ones need 4 by default)."""
+    parts = [p for p in (_norm_words(x) for x in re.split(r"[.!?,]+", text or "")) if p]
+    if len(parts) < 2 or len(set(parts)) != 1:
+        return False
+    return len(parts) >= max(min_times, 4) or (len(parts[0].split()) >= 3 and len(parts) >= min_times)
+
 class Voice:
     def __init__(self):
         self._stt = None
@@ -61,6 +95,8 @@ class Voice:
         self.last_threshold = 0.0    # level a sound had to pass to count as you starting to talk
         self.last_miss = 0.0         # loudest sound in a recording that timed out with nobody speaking
         self.last_drop = ""          # why transcribe() returned no words for audio that had sound in it
+        self.last_doubtful = False   # the last transcript looked like Whisper repeating itself ("okay. okay. okay. okay.")
+        self._last_confirm = ("", 0.0)   # the last approval asked out loud, and when
         self._quiet_hint_at = 0.0
         self.quiet_floor = 0.0       # learned this session: you speak more quietly than the usual bar (0 = not yet)
         self._lowered = None         # (how loud you were, the old bar, the new bar) to say once
@@ -340,16 +376,20 @@ class Voice:
         with what to do about it, not after every single one."""
         why = f"heard {len(audio) / 16000:.1f}s of sound but couldn't make out words: {self.last_drop}"
         now = time.time()
-        if now - self._noise_at < 60:
+        if now - self._noise_at < 180:
             self._noise_count += 1
             logging.getLogger("voice").info("dropped: %s", why)
             return
-        more = f"; {self._noise_count} more like it in the last minute" if self._noise_count else ""
+        more = f"; {self._noise_count} more like it since the last note" if self._noise_count else ""
         self._noise_at, self._noise_count = now, 0
         tip = ""
-        if self.last_level > 0 and not config.MIC_THRESHOLD:
+        if self.last_level >= 0.01 and not config.MIC_THRESHOLD and not self.quiet_floor:
+            # Only for a loud sound: a soft voice reads 0.002 to 0.006 on a MacBook mic, and raising the bar above it
+            # would leave Jarvis deaf to you.
             tip = (f". If nobody was talking, background sound is loud enough to count as speech: "
-                   f"MIC_THRESHOLD={min(0.05, max(0.006, self.last_level * 1.3)):.3f} in .env raises the bar")
+                   f"MIC_THRESHOLD={min(0.05, self.last_level * 1.3):.3f} in .env raises the bar")
+        elif not tip:
+            tip = ". If that was you, please say it again a little louder or closer"
         self._dropped(why + more + tip)
 
     def _hint_if_too_quiet(self):
@@ -427,6 +467,10 @@ class Voice:
                 segments, good = cpu_segments, self._keep(cpu_segments)
         self.last_conf = sum(s.avg_logprob for s in good) / len(good) if good else -9.0
         text = " ".join(s.text.strip() for s in good).strip()
+        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt):
+            # Whisper sometimes "hears" its own hint words on a breath or a click: that's nothing you said.
+            good, text = [], ""
+        self.last_doubtful = bool(text) and looks_repeated(text)
         self.last_drop = "" if text else self._why_no_words(segments)
         return text, self.last_conf
 
@@ -590,7 +634,7 @@ class Voice:
             if line != self._last_prompt:                # once per change, not every 10 s while nobody talks
                 print(line)
                 self._last_prompt = line
-            prompt = f"Hey {wake}. {wake}, what time is it?" if expecting_wake else None
+            prompt = f"Hey {wake}. {wake}, what time is it?" if expecting_wake else hints_prompt()
             audio = self.record(max_seconds=config.MAX_REQUEST_SECONDS, silence_seconds=config.PAUSE_SECONDS, first_word_timeout=10, min_threshold=0.006)
             if self.barged:                       # talked over the reply while this was waiting for it to finish
                 return self._listen_after_barge()
@@ -632,7 +676,7 @@ class Voice:
             subprocess.run(["afplay", "/System/Library/Sounds/Tink.aiff"]) if macos.IS_MAC else None
             time.sleep(0.25)
             audio = self.record()
-            text, self.last_conf = self.transcribe(audio)
+            text, self.last_conf = self.transcribe(audio, prompt=hints_prompt())
             if not text:
                 self._report_nothing(audio)
             return text
@@ -741,7 +785,7 @@ class Voice:
     def listen_now(self) -> str:
         """Record immediately, no wake word (used for yes/no approvals)."""
         return self.transcribe(self.record(max_seconds=8, first_word_timeout=8, interruptible=False),
-                               prompt="Yes. No. Yes, approve. No, deny.")[0]
+                               prompt="Yes, go ahead. No, don't. Okay, send it.")[0]
 
     # ---- speaking
     def _piper_voice(self):
@@ -1091,13 +1135,22 @@ class Voice:
                 if self._mic_lock.acquire(timeout=0.3):     # a waiting recording gives it up within 0.1 s
                     mic_locked = True
                     helper = self._echo_helper()
-                    if helper is not None and helper.begin():
+                    started = helper is not None and helper.begin()
+                    if helper is not None and not started:
+                        # One fresh try with a new helper (a new audio engine) before falling back for this run.
+                        self._echo.failed(f"macOS voice processing didn't start ({helper.error or 'no answer'})")
+                        retry = getattr(self._echo, "retry", None)
+                        helper = self._echo.helper if retry is not None and retry() else None
+                        started = helper is not None and helper.begin()
+                        if helper is not None and not started:
+                            self._echo.failed(f"macOS voice processing didn't start ({helper.error or 'no answer'})")
+                            self._echo.get()                    # says once, in plain words, that it's off
+                        helper = helper if started else None
+                    if started:
                         # macOS echo cancellation: we play through it and the mic it gives back has our voice taken out.
                         stream, self.echo_free = helper.mic(), True
                     else:
-                        if helper is not None:
-                            self._echo.failed(f"macOS voice processing didn't start ({helper.error or 'no answer'})")
-                            helper = None
+                        helper = None
                         try:
                             stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
                                                                device=self.input_device())
@@ -1220,12 +1273,17 @@ class Voice:
     # or "of course not" still contain a refusal word afterwards and stay a no.
     _CONFIRM_YES_IDIOMS = re.compile(r"\b(why not|no problem|not a problem|no worries|of course|absolutely|definitely)\b")
     _CONFIRM_NO = re.compile(r"\b(no|nope|nah|negative|don'?t|do\s*not|dont|cancel|deny|denied|stop|wait|not)\b")
-    _CONFIRM_YES = re.compile(r"\b(yes|yeah|yep|yup|affirmative|approve|approved|go\s*ahead|do\s*it|confirmed|correct|sure|okay|ok)\b")
+    _CONFIRM_YES = re.compile(r"\b(yes|yeah|yea|yep|yup|ya|affirmative|approve|approved|go\s*ahead|go\s*on|do\s*it|confirmed|correct|"
+                              r"sure|okay|ok|alright|all\s*right|fine|send\s*it|send|proceed|please\s*do|carry\s*on|sounds\s*good|"
+                              r"right|exactly|done)\b")
 
     @classmethod
     def parse_confirm(cls, heard: str):
         """True for a clear yes, False for any refusal, None when it's unclear (ask again)."""
+        if looks_repeated(heard or "", min_times=4):
+            return None              # "no. no. no. no. no. no.": Whisper repeating itself on noise, not an answer
         heard = cls._CONFIRM_YES_IDIOMS.sub(" yes ", (heard or "").lower())
+        heard = re.sub(r"\bthat'?s\s+(?:all\s*right|alright|fine|right|correct|good)\b", " yes ", heard)
         if cls._CONFIRM_NO.search(heard):
             return False
         if cls._CONFIRM_YES.search(heard):
@@ -1242,14 +1300,23 @@ class Voice:
         print(f"\n  APPROVAL NEEDED:\n  {description}\n")
         self._listen_paused.set()        # make the wake-word listener (phone mode) hand over the mic
         try:
-            for _ in range(2):
-                self.speak(f"I need your approval to {spoken}. Say yes or no.", barge=False)
+            # Asked the very same thing a moment ago ("send it" after a no): don't read the whole thing out again.
+            again = self._last_confirm[0] == description and time.time() - self._last_confirm[1] < 180
+            self._last_confirm = (description, time.time())
+            for attempt in range(2):
+                if attempt:
+                    ask = "Sorry, I didn't catch that. Yes or no?"
+                elif again:
+                    ask = "Same as before, so just yes or no?"
+                else:
+                    ask = f"I need your approval to {spoken}. Say yes or no."
+                self.speak(ask, barge=False)
                 heard = self.listen_now().lower()
                 print(f"(heard: {heard!r})")
                 answer = self.parse_confirm(heard)
                 if answer is not None:
                     return answer
-                # unclear (empty, off-topic, etc.) - ask once more before defaulting to no
+                # unclear (empty, off-topic, Whisper repeating itself) - ask once more, briefly, before defaulting to no
             self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
             return False
         finally:
