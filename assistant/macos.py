@@ -15,6 +15,18 @@ def osascript(script: str, *args: str, timeout: int = 30) -> str:
     return r.stdout.strip()
 
 
+def input_volume():
+    """The Mac's microphone level (System Settings > Sound > Input > Input volume), 0 to 100, or None if unknown.
+    Only reads it: changing it is the user's choice."""
+    if not IS_MAC:
+        return None
+    try:
+        out = osascript("input volume of (get volume settings)", timeout=5)
+        return int(float(out)) if out and out != "missing value" else None
+    except Exception:
+        return None
+
+
 _AX = {"at": 0.0, "ok": True}
 
 

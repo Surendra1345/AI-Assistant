@@ -98,6 +98,7 @@ class Voice:
         self.last_doubtful = False   # the last transcript looked like Whisper repeating itself ("okay. okay. okay. okay.")
         self._last_confirm = ("", 0.0)   # the last approval asked out loud, and when
         self._quiet_hint_at = 0.0
+        self._faint_told = False     # said once this run that your voice reaches the mic very faintly
         self.quiet_floor = 0.0       # learned this session: you speak more quietly than the usual bar (0 = not yet)
         self._lowered = None         # (how loud you were, the old bar, the new bar) to say once
         self._last_prompt = None     # the listening line last printed (printed again only when it changes)
@@ -160,6 +161,11 @@ class Voice:
     def _load_stt(self):
         if self._stt is None:
             from faster_whisper import WhisperModel
+            try:   # CTranslate2 prints a "try device=mps" tip on every start: it's opt-in here (see below)
+                import ctranslate2
+                ctranslate2.set_log_level(logging.ERROR)
+            except Exception:
+                pass
             self._stt = None
             # Only on request: CTranslate2's Apple GPU backend is experimental, and when it misbehaves it
             # gives back no words at all, which looked exactly like "it's listening but not hearing me".
@@ -388,6 +394,8 @@ class Voice:
             # would leave Jarvis deaf to you.
             tip = (f". If nobody was talking, background sound is loud enough to count as speech: "
                    f"MIC_THRESHOLD={min(0.05, self.last_level * 1.3):.3f} in .env raises the bar")
+        elif 0 < self.last_level < config.FAINT_LEVEL and not config.MIC_THRESHOLD:
+            tip = f". If that was you, {self._raise_input_tip()}"
         elif not tip:
             tip = ". If that was you, please say it again a little louder or closer"
         self._dropped(why + more + tip)
@@ -405,8 +413,25 @@ class Voice:
         if loud <= 0 or bar <= 0 or loud < 0.5 * bar or loud < 1.5 * noise or time.time() - self._quiet_hint_at < 20:
             return
         self._quiet_hint_at = time.time()
-        self._dropped(f"I can hear sound, but it's too quiet to count as speech: loudest {loud:.3f}, needs {bar:.3f}. "
-                      f"If you were talking, speak a little closer, or add MIC_THRESHOLD={max(0.003, loud * 0.7):.3f} to .env")
+        # It used to suggest a MIC_THRESHOLD here, which was often higher than the bar it had just missed: that
+        # would have made Jarvis deafer. A voice this faint almost always means the Mac's input volume is down.
+        self._dropped(f"I can hear sound, but it's too quiet to count as speech: loudest {loud:.4f}, needs {bar:.4f}. "
+                      f"If you were talking, {self._raise_input_tip()}")
+
+    def _raise_input_tip(self) -> str:
+        vol = macos.input_volume() if macos.IS_MAC else None
+        now = f" (it's at {vol} out of 100)" if vol is not None else ""
+        return ("your Mac's microphone level is probably low: raise System Settings > Sound > Input > Input volume"
+                f"{now}, about three quarters of the way, or speak a little closer")
+
+    def note_faint(self):
+        """Once a run: words came through, but your voice reached the mic at a fraction of the usual level, so the
+        next soft word may be missed. Say what fixes it while it's still working."""
+        if self._faint_told or not self.last_level or self.last_level >= config.FAINT_LEVEL or config.MIC_THRESHOLD:
+            return
+        self._faint_told = True
+        self._dropped(f"your voice is reaching me very faintly (level {self.last_level:.4f}; a normal voice is about "
+                      f"0.01), so I may miss words. To fix it, {self._raise_input_tip()}")
 
     @staticmethod
     def _reduce_noise(audio):
@@ -445,8 +470,10 @@ class Voice:
         import numpy as np
 
         peak = float(np.abs(audio).max())
-        if 0 < peak < 0.5:  # quiet mic: boost (up to 8x) so Whisper gets a healthy signal
-            audio = np.clip(audio * min(0.7 / peak, 8.0), -1.0, 1.0).astype("float32")
+        if 0 < peak < 0.5:  # quiet mic: boost (up to 30x) so Whisper gets a healthy signal
+            # 8x wasn't enough with the Mac's input volume turned down: a voice peaking at 0.01 still reached
+            # Whisper at 0.08 and its speech detector threw the whole recording away as silence.
+            audio = np.clip(audio * min(0.7 / peak, 30.0), -1.0, 1.0).astype("float32")
         kw = dict(language=config.WHISPER_LANGUAGE, vad_filter=True, beam_size=1 if fast else config.WHISPER_BEAM, initial_prompt=prompt,
                   condition_on_previous_text=False)
         try:
@@ -456,6 +483,10 @@ class Voice:
                 raise
             self._use_cpu("the Apple GPU backend raised an error")   # GPU hiccup: fall back to cpu for good
             segments = list(self._stt.transcribe(audio, **kw)[0])
+        if not segments and not fast and self.last_rms >= 1.5 * max(self.last_noise, 0.0003):
+            # The speech detector removed everything, but the recording was clearly above the room: a soft or
+            # distant voice. Let Whisper itself judge it once; _keep() still drops noise and its made-up words.
+            segments = list(self._stt.transcribe(audio, **dict(kw, vad_filter=False))[0])
         good = self._keep(segments)
         if not good and getattr(self, "_stt_dev", "cpu") == "mps" and peak >= 0.02:
             # Clear sound, no words: the experimental GPU backend sometimes does this. Check on the CPU once;
@@ -649,6 +680,7 @@ class Voice:
             if not text:
                 self._no_words(audio)
                 continue
+            self.note_faint()
             if self._is_echo(text):
                 self._dropped(f"ignored {text!r}: that was my own voice coming back through the speakers")
                 continue
@@ -749,6 +781,7 @@ class Voice:
             if not text:
                 self._no_words(audio)
                 continue
+            self.note_faint()
             why = self._followup_reject_reason(text)
             if why is None:
                 self.last_active = time.time()

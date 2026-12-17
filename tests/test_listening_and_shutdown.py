@@ -104,7 +104,8 @@ def test_too_quiet_speech_says_so_and_how_to_fix_it(monkeypatch, capsys):
     assert len(v.record(first_word_timeout=1.0, min_threshold=0.006)) == 0
     v._hint_if_too_quiet()
     out = capsys.readouterr().out
-    assert "too quiet to count as speech" in out and "MIC_THRESHOLD=" in out
+    assert "too quiet to count as speech" in out and "Input volume" in out
+    assert "MIC_THRESHOLD=" not in out      # suggesting a bar would have made it deafer, not better
 
 
 # ------------------------------------------------------------ conversation mode in WAKE_MODE=whisper (his setup)
