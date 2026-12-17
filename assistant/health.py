@@ -127,7 +127,7 @@ class HealthCheck:
             return
         try:
             from faster_whisper import WhisperModel
-            print(f"✓ Whisper: will download {config.WHISPER_MODEL} on first use (~150 MB)")
+            print(f"✓ Whisper: {config.WHISPER_MODEL} (downloads on first use; 'python -m assistant --hearing-test' compares models on your voice)")
         except ImportError:
             self.issues.append("❌ Whisper: faster_whisper not installed")
             self.ok = False

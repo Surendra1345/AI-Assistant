@@ -9,7 +9,7 @@ from . import phrasing, tools
 
 log = logging.getLogger("router")
 
-_APP = re.compile(r"^\W*(?:please\s+)?(?:open|launch|start)\s+(?!(?:it|this|that|them|those|one|again)\W*$)(?!(?:a|an|the|my)\s+(?:file|folder|email|note)\b)([\w .+&-]{2,40}?)\W*$", re.I)
+_APP = re.compile(r"^\W*(?:(?:again|now|then|and|also|ok|okay)\W+)*(?:please\s+)?(?:open|launch|start)\s+(?!(?:it|this|that|them|those|one|again)\W*$)(?!(?:a|an|the|my)\s+(?:file|folder|email|note)\b)([\w .+&-]{2,40}?)\W*$", re.I)
 _FILE = re.compile(r"^\W*(?:please\s+)?(?:open|show|pull up)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:file\s+)?([\w .'&-]{2,60}?)\s+(?:file\s+)?(?:(?:in|on|from)\s+(?:my\s+|the\s+)?(downloads|desktop|documents)(?:\s+folder)?)\W*$", re.I)
 _QUIT = re.compile(r"^\W*(?:please\s+)?(?:close|quit)\s+(?!(?:it|this|that|the\s+window|window|tab|file|folder)\b)(?:the\s+)?([\w .+&-]{2,40}?)(?:\s+app)?\W*$", re.I)
 _PLAY = re.compile(r"^\W*(?:please\s+)?(?:play|resume|start)(?:\s+(?:the\s+|some\s+|my\s+)?(?:music|song|songs|spotify))?\W*$", re.I)
@@ -141,7 +141,8 @@ def _is_browser(app: str) -> bool:
     return bool(re.search(r"chrome|safari|firefox|brave|edge|\barc\b|browser", app or "", re.I))
 
 
-_OPEN_WA = re.compile(r"^\W*(?:please\s+)?" + _GO + r"\s+whats\s?app\W+(?:and\s+)?(?:then\s+)?", re.I)
+# "open whatsapp and send hi to Ramya", and Whisper's "WhatsApp and send hi to Ramya" (it heard "what's up and send...")
+_OPEN_WA = re.compile(r"^\W*(?:please\s+)?(?:" + _GO + r"\s+)?whats\s?app\W+(?:and\s+)?(?:then\s+)?(?=send|message|text|msg|tell)", re.I)
 # After WhatsApp was named or just opened: "send hi to Ramya", "message Ravi saying I'm late", "tell Amma I'll call later"
 _WA_SHORT = [
     re.compile(r"^\W*(?:please\s+)?send\s+(?:a\s+|an\s+)?(?!(?:the|my|this|that|these|those|a file|file)\b)(?P<msg>[\w' ]{1,30}?)"
@@ -163,18 +164,154 @@ def _whatsapp(text: str):
     return None
 
 
+# "open google careers", "open linkedin", "open github.com": not an app, but plainly a web page. Answered here with a
+# browser search or the site itself, so it needs no AI call (on Groq's free plan that call often meant a 7 to 19 second
+# wait). "open my resume" and other file-like things still go to the AI, which can look for the file.
+_SITE_URLS = {"google": "google.com", "youtube": "youtube.com", "gmail": "mail.google.com", "linkedin": "linkedin.com",
+              "github": "github.com", "naukri": "naukri.com", "indeed": "indeed.com", "amazon": "amazon.in",
+              "flipkart": "flipkart.com", "instagram": "instagram.com", "facebook": "facebook.com", "netflix": "netflix.com",
+              "google maps": "maps.google.com", "maps": "maps.google.com", "chatgpt": "chatgpt.com", "claude": "claude.ai"}
+_WEBBY = re.compile(r"\b(google|careers?|jobs?|web\s*site|site|page|portal|log\s*in|login|sign\s*in|linkedin|youtube|gmail|"
+                    r"naukri|indeed|github|amazon|flipkart|netflix|instagram|facebook|twitter|news|official)\b", re.I)
+_FILEISH = re.compile(r"\b(my|file|files|folder|document|documents|doc|docs|pdf|resume|cv|photo|photos|picture|pictures|"
+                      r"image|images|video|videos|downloads|desktop|spreadsheet|notes?|recording|screenshot)\b|\.\w{2,4}$", re.I)
+_DOMAIN = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?$", re.I)
+PENDING_SECONDS = 60
+_pending = {"q": "", "at": 0.0}       # "I couldn't find an app called X. Should I search the web for it?"
+_YES_SEARCH = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|please|go ahead|do it|do that|search(?: it| for it| the web| online)?|"
+                         r"google it|look it up|web)\b[\w\s]*?\W*$", re.I)
+
+
+_ANSWER = re.compile(r"^\W*(?:yes|yeah|yep|no|nope|okay|ok|sure|thanks|thank you|stop|wait|cancel|go ahead|send it|do it)\b"
+                     r"(?:\W+\w+){0,2}\W*$", re.I)
+
+
+def is_answer(text: str) -> bool:
+    """A short yes, no, thanks or stop: never worth a "Did you say ...?" back."""
+    return bool(_ANSWER.match(text or ""))
+
+
+def _browser_for_web():
+    app = recently_opened()
+    return app if _is_browser(app) else None
+
+
+def _not_an_app(name: str) -> Optional[str]:
+    """"open X" where X isn't an installed app: a web page when it plainly is one, a short question when it's one
+    unknown word ("open virtual"), and the AI for anything that may be a file."""
+    words = name.split()
+    low = " ".join(words).lower()
+    browser = _browser_for_web()
+    dotted = re.sub(r"\s+dot\s+", ".", low)
+    if _DOMAIN.match(dotted) or low in _SITE_URLS:
+        url = dotted if _DOMAIN.match(dotted) else _SITE_URLS[low]
+        args = {"url": url, **({"browser": browser} if browser else {})}
+        remember_opened(browser or "Google Chrome")
+        return tools.execute_tool("open_url", args)
+    if _FILEISH.search(low):
+        return None
+    if _WEBBY.search(low) or (len(words) >= 2 and browser):
+        return _search(name, "google", browser)
+    if len(words) == 1:
+        _pending.update(q=name, at=time.time())
+        return f"I couldn't find an app called {name}. Should I search the web for it?"
+    return None
+
+
+# What the last search was, so "no, it's not 8 bus, it's Airbus" searches again with the right words.
+CORRECT_SECONDS = 180
+_last_search = {"q": "", "site": "google", "browser": None, "at": 0.0}
+
+
+def note_tool(name: str, args: dict, out: str):
+    """Called after a tool ran (by the AI or by this file): remember what was opened or searched for the next turn."""
+    if not isinstance(out, str) or out.startswith(("ERROR", "Blocked", "The user did not approve")):
+        return
+    args = args or {}
+    if name == "browser_search" and args.get("query"):
+        _last_search.update(q=str(args["query"]).strip(), site=(args.get("site") or "google"),
+                            browser=args.get("browser"), at=time.time())
+        remember_opened(args.get("browser") or "Google Chrome")
+    elif name == "open_url":
+        remember_opened(args.get("browser") or "Google Chrome")
+    elif name == "open_app" and args.get("name"):
+        remember_opened(_BROWSER_NAMES.get(str(args["name"]).strip().lower(), str(args["name"]).strip()))
+
+
+def _search(q: str, site: str = "google", browser=None) -> str:
+    args = {"query": q, "site": site}
+    if browser:
+        args["browser"] = browser
+    remember_opened(browser or "Google Chrome")
+    return tools.execute_tool("browser_search", args)
+
+
+_NO = r"(?:(?:oh\s+)?(?:no+|nope|sorry|wait|wrong)\W+)"
+_CORRECTION = [
+    # "oh no, it's not 8 bus, it's Airbus", "not 8 bus, Airbus", "no, not carriers, careers"
+    re.compile(r"^\W*" + _NO + r"*(?:(?:it'?s|it\s+is|that'?s|i\s+said)\s+)?not\s+(?P<wrong>[^,.;!?]+?)\W+"
+               r"(?:(?:it'?s|it\s+is|but|i\s+said|i\s+meant|i\s+mean)\s+)?(?P<right>[^,;!?]+?)\W*$", re.I),
+    # "no, I said Airbus careers", "no I meant Airbus", "sorry, it's Airbus careers"
+    re.compile(r"^\W*" + _NO + r"+(?:i\s+(?:said|meant|mean)|it'?s|it\s+is|it\s+should\s+be|search\s+for)\s+(?P<right>[^;!?]+?)\W*$", re.I),
+    re.compile(r"^\W*i\s+(?:said|meant)\s+(?P<right>[^;!?]+?)\W*$", re.I),
+]
+
+
+_COMMAND = re.compile(r"^\W*(?:send|open|call|message|text|play|tell|ask|set|close|quit|turn|show|read|check|email|whatsapp)\b", re.I)
+
+
+def _spelled(text: str) -> str:
+    """"A I R B U S" or "A-I-R-B-U-S" (spelling a word out) back into "AIRBUS"."""
+    return re.sub(r"\b(?:[A-Za-z][\s.-]+){2,}[A-Za-z]\b", lambda m: re.sub(r"[\s.-]", "", m.group(0)), text)
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\W+", " ", (s or "").lower()).strip()
+
+
+def _correction(text: str) -> Optional[str]:
+    if not _last_search["q"] or time.time() - _last_search["at"] > CORRECT_SECONDS:
+        return None
+    for pat in _CORRECTION:
+        m = pat.match(text)
+        if not m:
+            continue
+        right = _spelled(m.group("right")).strip(" .")
+        wrong = (m.groupdict().get("wrong") or "").strip(" .")
+        last = _last_search["q"]
+        if not right or _VAGUE.match(right) or _COMMAND.match(right):
+            return None                                   # "no, not Amma, send it to Ramya": a new request, not a fix
+        if wrong and _norm(wrong) not in _norm(last):
+            return None                                   # it isn't correcting the search
+        if _norm(right) == _norm(wrong) or _norm(right) == _norm(last) or (not wrong and _norm(right) in _norm(last)):
+            # Heard the same thing again: searching again would show the same wrong page.
+            return (f"I heard \"{right}\" again, so I'm still getting that word wrong. Could you spell it out, "
+                    f"letter by letter, or say it another way?")
+        if wrong and _norm(wrong) in _norm(last):
+            q = re.sub(re.escape(wrong), right, last, count=1, flags=re.I)
+            if q == last:                                  # different spacing or punctuation: rebuild from words
+                q = _norm(last).replace(_norm(wrong), right, 1)
+        else:
+            q = right
+        return _search(q, _last_search["site"], _last_search["browser"])
+    return None
+
+
 def _route(text: str) -> Optional[str]:
     try:
+        if _pending["q"] and time.time() - _pending["at"] < PENDING_SECONDS and _YES_SEARCH.match(text):
+            q = _pending["q"]
+            _pending.update(q="", at=0.0)
+            return _search(q, "google", _browser_for_web())
+        _pending.update(q="", at=0.0)
+        if fixed := _correction(_spelled(text)):
+            return fixed
         if wa := _whatsapp(text):
             # Through execute_tool, so the contact lookup and the spoken yes/no happen exactly as when
             # the AI brain sends it: you hear who and what, and nothing goes without a clear yes.
             return tools.execute_tool("whatsapp_send", {"contact": wa[0], "message": wa[1]})
         if bs := _browser_search(text):
-            args = {"query": bs[0], "site": bs[1]}
-            if bs[2]:
-                args["browser"] = bs[2]
-            remember_opened(bs[2] or "Google Chrome")
-            return tools.execute_tool("browser_search", args)
+            return _search(*bs)
         if m := _VOL.match(text):
             return phrasing.humanize("set_volume", tools.set_volume(int(m.group(1))))
         if _TIME.match(text):
@@ -226,11 +363,12 @@ def _route(text: str) -> Optional[str]:
             return phrasing.humanize("open_file", tools.open_file(m.group(1).strip(), m.group(2)))
         if m := _APP.match(text):
             try:
-                said = phrasing.humanize("open_app", tools.open_app(m.group(1).strip()))
-                remember_opened(_BROWSER_NAMES.get(m.group(1).strip().lower(), m.group(1).strip()))
+                name = _BROWSER_NAMES.get(m.group(1).strip().lower(), m.group(1).strip())   # "chrome" is "Google Chrome"
+                said = phrasing.humanize("open_app", tools.open_app(name))
+                remember_opened(name)
                 return said
             except Exception:
-                return None   # not an app ("open my resume"): let the full agent work out what was meant
+                return _not_an_app(m.group(1).strip())   # a web page, a short question, or (a file?) the full agent
     except Exception as e:
         print(f"  (fast route for {text[:60]!r} failed: {type(e).__name__}: {e})")
         log.info("fast route failed for %r", text[:200], exc_info=True)

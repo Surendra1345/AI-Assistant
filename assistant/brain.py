@@ -217,6 +217,7 @@ def _single_step(user_text: str) -> bool:
     return len(user_text.split()) <= 12 and not _MULTI_PART.search(user_text)
 
 
+QUICK_WAIT = 4.0       # seconds of Groq rate-limit wait worth sitting through; longer, and the next brain answers instead
 _COOLDOWN: dict = {}   # model -> time.time() until which it is rate limited
 _BUDGET: dict = {}     # model -> (tokens left this minute, time.time() when that resets), from Groq's own headers
 _LIMIT: dict = {}      # model -> "day" or "minute": which Groq limit it hit last
@@ -667,7 +668,8 @@ class Agent:
                     left, reset_at = _BUDGET[model]
                     wait = reset_at - time.time()
                     if wait > 0 and left < _estimate_tokens(body):   # would be refused: wait for the minute to roll over
-                        if wait > 25:
+                        if wait > 25 or (wait > QUICK_WAIT and self._can_switch(name)):
+                            # A long silence feels broken: Ollama (or the next brain) answers now instead.
                             _COOLDOWN[model] = reset_at
                             continue
                         self._waiting()
@@ -723,6 +725,8 @@ class Agent:
                     raise _Unavailable(why="bad", detail=detail) from e
                 return data
             soonest = min(_COOLDOWN.get(m, 0) for m in models) - time.time()
+            if self._can_switch(name) and soonest > QUICK_WAIT:
+                break                                  # another brain can answer now: don't sit through the wait
             if 0 < soonest <= (30 if self.turn_tools else 12):   # all limited, but briefly: wait it out
                 self._waiting()
                 print(f"  (rate limited, waiting {soonest:.0f}s...)")       # mid-task we wait longer: switching would repeat actions
@@ -732,6 +736,13 @@ class Agent:
         if name == "groq":
             self._limits = {m: _LIMIT.get(m, "minute") for m in models}
         raise _Unavailable(rate_limited=True)
+
+    def _can_switch(self, name: str) -> bool:
+        """Another brain after this one can take the request right now, and nothing has run yet this turn (switching
+        mid-task would repeat actions)."""
+        if self.turn_tools or name not in self.order:
+            return False
+        return any(b != name for b in self.order[self.order.index(name) + 1:])
 
     def _waiting(self):
         """Say once that we're waiting on Groq's limit, so a pause never sounds like it stopped listening."""

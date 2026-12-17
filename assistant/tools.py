@@ -120,6 +120,7 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
             log.info("tool %s reported: %s", name, result[:500])
         if spec["risky"]:
             log.info("risky action done: tool=%s task=%s request=%r result=%r", name, task_id, description, result[:300])
+        _after(name, args, result)
         return result
     except NeedsInfo as e:   # not an error: a question back to the user, and nothing was done
         return Question(str(e))
@@ -132,6 +133,19 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
         print(f"  (tool {name} failed: {detail})")
         log.info("tool %s failed with args %r", name, {k: str(v)[:80] for k, v in (args or {}).items()}, exc_info=True)
         return f"ERROR: {detail}" + permission_hint(str(e))
+
+
+def _after(name: str, args: dict, result: str):
+    """Remember what was just opened or searched (so "search for X" goes to the browser you opened and "no, I meant Y"
+    can redo it), and learn the names you message so Whisper expects them. Never lets a tool's result fail on it."""
+    try:
+        from . import router
+        router.note_tool(name, args or {}, result)
+        if name == "whatsapp_send" and not result.startswith(("ERROR", "The user did not")) and (args or {}).get("contact"):
+            from .voice import add_hint
+            add_hint(str(args["contact"]))
+    except Exception:
+        log.debug("after-tool bookkeeping failed", exc_info=True)
 
 
 _DENIED = re.compile(r"not (?:allowed|authori[sz]ed|permitted)|-1743|-1719|-25211|assistive access|"

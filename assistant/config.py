@@ -53,7 +53,14 @@ WAKE_THRESHOLD = float(os.environ.get("WAKE_THRESHOLD", "0.3"))
 # Microphone: "auto" prefers the MacBook's built-in mic (Bluetooth earbuds give quiet, low-quality input).
 # Or set part of a device name (e.g. "MacBook") or a device number.
 INPUT_DEVICE = os.environ.get("INPUT_DEVICE", "auto")
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")  # "small.en" is more accurate but slower
+# Which Whisper model hears you. small.en is a good start; "python -m assistant --hearing-test" has you read a few
+# lines and shows which model got your words right, and how fast, so you can pick (distil-large-v3 hears accents and
+# names much better, at about 1.5 GB to download).
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
+# Extra words to expect: names, companies, places, comma separated ("Ramya, Airbus, Hyderabad").
+WHISPER_HINTS = os.environ.get("WHISPER_HINTS", "")
+# Below this Whisper confidence (avg log-prob, 0 = certain), Jarvis asks "Did you say ...?" before doing anything.
+ASK_BELOW_CONFIDENCE = float(os.environ.get("ASK_BELOW_CONFIDENCE", "-0.95"))
 WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en") or None
 # How many guesses Whisper weighs for each word. 1 is fastest; 5 (its own default) catches noticeably more names and
 # short words ("WhatsApp", "Ramya") for a fraction of a second more on a short request.
@@ -120,7 +127,7 @@ ACK_SPOKEN = os.environ.get("ACK_SPOKEN", "1") == "1"  # say a short "On it" bef
 
 # How long you can talk. A request ends after PAUSE_SECONDS of silence or MAX_REQUEST_SECONDS in total.
 MAX_REQUEST_SECONDS = float(os.environ.get("MAX_REQUEST_SECONDS", "30"))
-PAUSE_SECONDS = float(os.environ.get("PAUSE_SECONDS", "1.6"))    # raise to 2+ if it still cuts you off mid-thought
+PAUSE_SECONDS = float(os.environ.get("PAUSE_SECONDS", "1.3"))    # raise to 2+ if it still cuts you off mid-thought
 
 SHOW_VISUALIZER = os.environ.get("SHOW_VISUALIZER", "1") == "1"  # crystal-ring page (HTML/CSS/JS) that pulses with voice
 VISUALIZER_PORT = int(os.environ.get("VISUALIZER_PORT", "8765"))
