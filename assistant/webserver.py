@@ -274,6 +274,14 @@ class VisualizerHTTPServer(ThreadingHTTPServer):
         self._rate_lock = threading.Lock()
         self._phone_approvals: dict = {}     # approval id -> PhoneExchange waiting on the phone's yes/no
 
+    def handle_error(self, request, client_address):
+        """A browser tab closing or reloading drops its connection mid-request. That's normal, so don't print a
+        traceback for it; anything else is still printed as before."""
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
     def register_phone_approval(self, exchange: "PhoneExchange") -> str:
         approval_id = secrets.token_urlsafe(9)
         with self._lock:

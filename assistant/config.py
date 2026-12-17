@@ -78,6 +78,11 @@ WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
 # room's own noise, never above MIC_THRESHOLD_CAP. Lower it (e.g. 0.005) if it says it can hear you but too quietly.
 MIC_THRESHOLD = float(os.environ.get("MIC_THRESHOLD", "") or 0)
 MIC_THRESHOLD_CAP = float(os.environ.get("MIC_THRESHOLD_CAP", "0.012"))   # speech on a MacBook mic is usually 0.01-0.05
+# Below this macOS input volume (0 to 100) the startup check says the mic is turned down: speech then reads around
+# 0.001 to 0.003, a tenth of the usual level, and Whisper misses words.
+MIN_INPUT_VOLUME = int(os.environ.get("MIN_INPUT_VOLUME", "50") or 50)
+# A recording whose typical level is under this is a sign the mic is turned down (said once per run).
+FAINT_LEVEL = float(os.environ.get("FAINT_LEVEL", "0.004"))
 # Mid-conversation (no wake word) Whisper must be at least this confident (avg log-prob; 0 = certain).
 FOLLOWUP_MIN_CONFIDENCE = float(os.environ.get("FOLLOWUP_MIN_CONFIDENCE", "-1.1"))
 # ElevenLabs voice (cloud, natural). Needs a key from elevenlabs.io in .env. Falls back to the macOS voice on any problem.

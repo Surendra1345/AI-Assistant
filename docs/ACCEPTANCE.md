@@ -3,7 +3,7 @@
 What Jarvis has to do, taken from Surendra's own examples since Dec 15. The bar is how Alexa, Gemini Live and a Claude
 voice call behave. Run the automated part after every change. If any line fails, the change isn't done:
 
-    python -m pytest -q tests/test_acceptance.py tests/test_realistic_conversations.py tests/test_faults.py
+    python -m pytest -q tests/test_acceptance.py tests/test_quiet_mic_dec17.py tests/test_realistic_conversations.py tests/test_faults.py
 
 "Mac" items can only be checked by talking to Jarvis on the MacBook. Last automated run: all passing (Dec 17).
 
@@ -17,6 +17,8 @@ voice call behave. Run the automated part after every change. If any line fails,
 | 4 | Noise that Whisper turns into repeated phrases ("no. no. no. no.") is never taken as an answer | `test_whisper_repeating_itself_is_spotted`, `test_replay_approval_answers` |
 | 5 | You can pick the model that hears you best | Mac: `python -m assistant --hearing-test` |
 | 6 | It starts understanding while you are still talking (streaming) | Not built yet |
+| 31 | When the Mac's microphone level is turned down, it says so at startup and when your voice comes through faintly, with the setting to change, and never tells you to raise the bar | `test_quiet_mic_dec17.py` |
+| 32 | A soft voice that Whisper's speech detector drops is still transcribed | `test_a_soft_voice_the_speech_detector_drops_is_still_transcribed` |
 
 ## Answering fast
 
@@ -66,3 +68,4 @@ voice call behave. Run the automated part after every change. If any line fails,
 | 28 | Only one copy runs, and the one started at login steps aside when you start it in Terminal | `test_mac_run_dec17.py` |
 | 29 | It comes back after the Mac sleeps or the mic disconnects | `test_listening_and_shutdown.py` |
 | 30 | Long jobs run in the background and tell you when they're done | `test_background_task_runs_and_notifies` |
+| 33 | A browser tab closing doesn't print a traceback | `test_a_browser_tab_closing_mid_request_prints_no_traceback` |

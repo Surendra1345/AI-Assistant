@@ -57,6 +57,7 @@ class HealthCheck:
             with sd.InputStream(samplerate=16000, channels=1, dtype="float32"):
                 sd.sleep(150)   # briefly actually record - this is what the permission gate is on
             print(f"✓ Microphone: {devs[0][1]} ready (permission confirmed)")
+            self._check_input_volume()
         except Exception as e:
             msg = str(e).lower()
             if any(w in msg for w in ("permission", "access", "denied", "-50", "unanticipated host error", "-9986")):
@@ -73,6 +74,16 @@ class HealthCheck:
                     "external one, then restart. 'python -m assistant.doctor' lists the devices it can see."
                 )
                 self.ok = False
+
+    def _check_input_volume(self):
+        """Not fatal, but the most common reason Jarvis "isn't hearing me clearly": the Mac's input volume is turned
+        down, so a normal voice reaches it at a tenth of the usual level and Whisper gets almost nothing."""
+        vol = macos.input_volume() if macos.IS_MAC else None
+        if vol is not None and vol < config.MIN_INPUT_VOLUME:
+            self.issues.append(
+                f"! Your Mac's microphone level is low ({vol} out of 100), so I hear your voice very faintly and "
+                "miss words. Raise it: System Settings > Sound > Input > Input volume, about three quarters of "
+                "the way, then talk and watch the level bars move.")
 
     def _check_accessibility(self):
         """Not fatal: everything else works. But without it typing, WhatsApp send and media keys fail, so say so now
