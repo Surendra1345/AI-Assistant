@@ -69,6 +69,13 @@ Mail tools go through the Mail app, and check every account you've added there â
 | "Send this to my phone" | A push alert through the free ntfy app (optional, see `NTFY_TOPIC`) |
 | "Book me an Uber" | Says plainly it can't, and offers the nearest thing it can (directions in Maps) |
 
+Jarvis is built around four pieces:
+
+1. **Wake word:** a small listener (openWakeWord) is always running and wakes Jarvis on "hey jarvis". If the mic errors, goes digitally silent or the Mac sleeps, it opens the mic again by itself.
+2. **Conversation mode:** after it wakes, you just keep talking (details below).
+3. **Talking over it:** on a Mac, Jarvis plays its answers through macOS's own echo cancellation (the voice processing FaceTime uses), so while it talks the mic hears you and not Jarvis, even on the laptop speakers. Say anything and it stops and answers you. The small helper that does this (`assistant/mac_audio/JarvisAudio.swift`) is built on your Mac the first time Jarvis runs, which needs Apple's Swift compiler (`xcode-select --install` once). Without it, Jarvis says so once and judges by loudness instead, which works well with headphones and in the gaps of its speech on the speakers. `ECHO_CANCEL=0` turns the helper off.
+4. **Staying alive:** `python -m assistant --autostart on` starts Jarvis at login, in the background, and again after a crash (`--autostart status`, `--autostart off`). A copy you stop on purpose stays stopped until your next login, and one you start in Terminal takes over from it, so the two never fight over the mic. Its log is `~/Assistant/jarvis-login.log`.
+
 Conversation mode: say the wake word once, then keep talking. Jarvis keeps listening after every reply until you've been quiet for 2 minutes (`FOLLOWUP_SECONDS` in `.env`) or you say "thanks" or "goodbye", then goes back to waiting for the wake word. Saying "shut down", "quit" or "exit" stops the program (it says "Shutting down" first). Talk over it to interrupt it, with headphones or the laptop speakers: it pauses, checks it isn't hearing its own voice, and stops for good only for your words. Pressing Enter also skips the wake word for one request.
 
 ## How a request flows (the central brain)
@@ -175,6 +182,7 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `FOLLOWUP_MIN_CONFIDENCE` | `-1.1` | How sure Whisper must be to accept a follow-up without the wake word |
 | `WHISPER_BEAM` | `5` | How many guesses Whisper weighs per word: 5 catches more names and short words, 1 is a little faster |
 | `BARGE_IN` | `auto` | Talk over Jarvis to stop it, on headphones and on the laptop speakers. "Stop", "wait" or "hold on" always work. `0` turns it off (Enter still stops it) |
+| `ECHO_CANCEL` | `auto` | On a Mac, play answers through macOS echo cancellation so you can talk over Jarvis on the speakers. Built once with `swiftc` into `~/Assistant/bin/jarvis-audio`. `0` turns it off |
 | `BARGE_WAKE` | `1` | Saying the wake word while Jarvis talks always stops it and it listens for what you say next. `0` turns that off |
 | `HOME_CITY` | empty | Your city, for "what's the weather" with no place named |
 | `NTFY_TOPIC` | empty | Turns on alerts to your phone: install the free ntfy app, subscribe to this topic (make it long and random) |

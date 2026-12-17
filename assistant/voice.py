@@ -19,6 +19,8 @@ from datetime import datetime
 from . import config, guard, macos, store
 
 
+log = logging.getLogger("voice")
+
 class Voice:
     def __init__(self):
         self._stt = None
@@ -63,6 +65,10 @@ class Voice:
         self.last_level = 0.0        # typical level of the last recording (to suggest a MIC_THRESHOLD for a noisy room)
         self._noise_at, self._noise_count = 0.0, 0
         self._playing = None         # the afplay/say process speaking right now (stopped on shutdown)
+        self._echo = None            # macOS echo cancellation (macaudio.EchoFree), started on first speak()
+        self.echo_free = False       # True while a reply is played through it (the mic then hears you, not us)
+        if macos.IS_MAC and config.ECHO_CANCEL not in ("0", "false", "off"):
+            self._echo_helper()      # start building/starting it now, so it's ready by the first real answer
 
     # ---- lazy loading keeps startup fast and memory low
     def _audio(self):
@@ -148,21 +154,68 @@ class Voice:
         return x_float.astype("int16")
 
     def wait_for_wake(self) -> bool:
-        """Block until the wake word is heard (True), or until confirm() needs the mic (False)."""
+        """Block until the wake word is heard (True), or until confirm() needs the mic (False).
+        Never gives up on the mic: if it errors, goes silent or the Mac slept, the stream is opened again."""
         if config.WAKE_MODE == "enter":
             input("\n[Press Enter, then speak] ")
             return True
-        import numpy as np
         model = self._load_wake()
         sd = self._audio()
         print(f"Listening for '{config.WAKE_WORD.replace('_', ' ')}'...")
+        failures = 0
+        while True:
+            if self._listen_paused.is_set():
+                return False
+            try:
+                heard = self._wake_loop(model, sd)
+            except Exception as e:                      # PortAudio error: the mic went away (unplugged, the Mac slept)
+                failures += 1
+                pause = min(2 * failures, 10)
+                print(f"(the microphone stopped working: {type(e).__name__}: {str(e)[:100]}. Reconnecting in {pause}s...)")
+                log.warning("wake word mic failed (%s: %s); reconnecting in %ss", type(e).__name__, e, pause)
+                time.sleep(pause)
+                continue
+            if heard is None:                           # the stream went quiet or the Mac slept: open it again
+                failures = 0
+                if hasattr(model, "reset"):
+                    model.reset()
+                continue
+            return heard
+
+    # Reconnect when no sample arrived for this long (the Mac slept), or every sample was exactly zero for this long
+    # (a stream that died under us: real rooms are never digitally silent).
+    STALL_SECONDS = 3.0
+    DEAD_SECONDS = 5.0
+
+    def _mic_trouble(self, why: str):
+        if time.time() - getattr(self, "_trouble_at", 0.0) > 60:
+            print(f"({why}: reconnecting the microphone...)")
+        self._trouble_at = time.time()
+        log.warning("%s: reopening the mic", why)
+
+    def _wake_loop(self, model, sd):
+        """One open mic stream: True when the wake word fires, False if confirm() needs the mic, None to reopen it."""
+        import numpy as np
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280, device=self.input_device()) as stream:
             peaks, last_hint = [], 0.0
+            last_read, silent_since = time.time(), None
             while True:
                 if self._listen_paused.is_set():
                     return False
                 data, _ = stream.read(1280)
+                now = time.time()
+                if now - last_read > self.STALL_SECONDS:
+                    self._mic_trouble("the Mac was asleep or the mic stalled")
+                    return None
+                last_read = now
                 x = np.squeeze(data)
+                if not np.any(x):
+                    silent_since = silent_since or now
+                    if now - silent_since > self.DEAD_SECONDS:
+                        self._mic_trouble("the microphone went completely silent")
+                        return None
+                else:
+                    silent_since = None
                 peaks = (peaks + [int(np.abs(x).max())])[-30:]       # ~2.4 s of history
                 scores = model.predict(self._boost(x, max(peaks)))
                 top = max(scores.values()) if scores else 0.0
@@ -194,8 +247,14 @@ class Voice:
         if interruptible and self.barged:           # they talked over it: what they said is already waiting
             return np.zeros(0, dtype="float32")
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
+            last_read = time.time()
             while True:
                 data, _ = stream.read(block)
+                now = time.time()
+                if not started and now - last_read > self.STALL_SECONDS:
+                    self._mic_trouble("the Mac was asleep or the mic stalled")   # the next record() reopens it
+                    return np.zeros(0, dtype="float32")
+                last_read = now
                 data = np.squeeze(data).copy()
                 rms = float(np.sqrt(np.mean(data ** 2)))
                 n += 1
@@ -790,9 +849,41 @@ class Voice:
     def _stop_playing(proc):
         try:
             proc.terminate()
-            os.kill(proc.pid, signal.SIGCONT)            # in case it was paused: let the terminate take effect
+            if proc.pid is not None:
+                os.kill(proc.pid, signal.SIGCONT)        # in case it was paused: let the terminate take effect
         except (OSError, TypeError, AttributeError):
             pass
+
+    @staticmethod
+    def _pause_playing(proc) -> bool:
+        """Pause our speech (the echo-free player pauses itself; afplay/say get SIGSTOP). False if it can't."""
+        if hasattr(proc, "pause"):
+            proc.pause()
+            return True
+        try:
+            os.kill(proc.pid, signal.SIGSTOP)
+            return True
+        except (OSError, TypeError):
+            return False
+
+    @staticmethod
+    def _resume_playing(proc):
+        if hasattr(proc, "resume"):
+            proc.resume()
+            return
+        try:
+            os.kill(proc.pid, signal.SIGCONT)
+        except (OSError, TypeError):
+            pass
+
+    @staticmethod
+    def _calm_down(st):
+        """After a false alarm the bar goes up (boost); bring it back down over a few seconds, so one noise
+        doesn't leave it deaf to you for the rest of a long answer."""
+        base = st.setdefault("boost0", st.get("boost", 1.0))
+        b = st.get("boost", 1.0)
+        if b > base:
+            st["boost"] = base + (b - base) * 0.97
 
     def _catch_up(self, stream, st) -> bool:
         """Between sentences the mic keeps recording while nobody reads it. Throw that backlog away, or the echo
@@ -877,6 +968,8 @@ class Voice:
                 hot = rms > max(st.get("floor", 0.03), 2.5 * st["base"]) * st.get("boost", 1.0)
                 need = st.get("need", 3)
             st["hot"] = st["hot"] + 1 if hot else 0
+            if not hot:
+                self._calm_down(st)
             if st["hot"] >= need:
                 # Something loud: PAUSE our speech and listen. If it's really the user, stop for good; if it was
                 # a noise, resume exactly where we were, so we never leave a sentence half said.
@@ -895,10 +988,13 @@ class Voice:
 
     def _heard_user(self, proc, stream, st) -> bool:
         import numpy as np
-        try:
-            os.kill(proc.pid, signal.SIGSTOP)
-        except (OSError, TypeError):
+        if not self._pause_playing(proc):
             return False
+        st.setdefault("boost0", st.get("boost", 1.0))
+        st["pauses"] = st.get("pauses", 0) + 1
+        # When you stop talking: a little above the room's noise, or well below how loud you were. (It used to be a
+        # fixed 0.012, about the level of a normal voice on a MacBook mic, so it often stopped after one word.)
+        room = min(0.012, max(0.004, 3.0 * self.last_noise))
         audio, quiet, peak = list(st["buf"]), 0.0, 0.0
         for _ in range(60):                                # up to 6 s of what the user says
             data, _ = stream.read(1600)
@@ -906,29 +1002,22 @@ class Voice:
             audio.append(data)
             rms = float(np.sqrt(np.mean(data ** 2)))
             peak = max(peak, rms)
-            quiet = 0.0 if rms > max(0.012, 0.35 * peak) else quiet + 0.1
+            quiet = 0.0 if rms > max(room, 0.3 * peak) else quiet + 0.1
             if quiet >= 0.6 and len(audio) >= 12:
                 break
         heard, _ = self.transcribe(np.concatenate(audio), fast=True)
         # The first 0.6 s (from before the pause) can still hold our own last words: keep only what's new.
         text = self._strip_echo(heard, self.speaking_text)
         own_voice = bool(heard) and not text
-        if own_voice:                                      # we heard ourselves: be less jumpy for the rest of this message
-            st["boost"] = min(st.get("boost", 1.0) * 1.6, 6.0)
+        if own_voice:                                      # we heard ourselves: be less jumpy for a while
+            st["boost"] = min(st.get("boost", 1.0) * 1.4, 3.0 * st["boost0"])
         elif not text:                                     # a noise: a little less jumpy too
-            st["boost"] = min(st.get("boost", 1.0) * 1.25, 6.0)
+            st["boost"] = min(st.get("boost", 1.0) * 1.2, 3.0 * st["boost0"])
         if self._barge_word(heard, text) or (text and self.last_conf > -1.1 and not self._JUNK.match(text)):
-            proc.terminate()
-            try:
-                os.kill(proc.pid, signal.SIGCONT)          # let the pending terminate take effect
-            except OSError:
-                pass
+            self._stop_playing(proc)                       # (SIGCONT too, so a paused afplay can take the terminate)
             self.barge_audio, self.barge_text = None, text or heard
             return True
-        try:
-            os.kill(proc.pid, signal.SIGCONT)              # false alarm: carry on talking
-        except OSError:
-            pass
+        self._resume_playing(proc)                         # false alarm: carry on talking
         return False
 
     _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d\u2B50\u2B06\u2934\u3030]+")
@@ -955,28 +1044,44 @@ class Voice:
             self.speaking_text = clean
             stream = None
             mic_locked = False
+            helper = None
+            self.echo_free = False
             if barge and self.barge_enabled() and threading.current_thread() is threading.main_thread():
                 # Non-blocking: if something else (e.g. the phone-triggered background listener)
                 # currently owns the mic, just speak without barge-in for this utterance rather
                 # than stall the reply waiting for it to finish.
                 if self._mic_lock.acquire(timeout=0.3):     # a waiting recording gives it up within 0.1 s
                     mic_locked = True
-                    try:
-                        stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
-                                                           device=self.input_device())
-                        stream.start()
-                    except Exception:
-                        stream = None
-                        self._mic_lock.release()
-                        mic_locked = False
+                    helper = self._echo_helper()
+                    if helper is not None and helper.begin():
+                        # macOS echo cancellation: we play through it and the mic it gives back has our voice taken out.
+                        stream, self.echo_free = helper.mic(), True
+                    else:
+                        if helper is not None:
+                            self._echo.failed(f"macOS voice processing didn't start ({helper.error or 'no answer'})")
+                            helper = None
+                        try:
+                            stream = self._audio().InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=1600,
+                                                               device=self.input_device())
+                            stream.start()
+                        except Exception:
+                            stream = None
+                            self._mic_lock.release()
+                            mic_locked = False
             st = {"buf": [], "t": 0.0, "base": 0.0, "hot": 0, "k": 0, "gains": []}
-            if stream is not None and self.using_speakers():
+            # Your voice has to stand out from the room by this much (it used to be a fixed 0.035 on the speakers,
+            # times 1.5: more than ordinary speech reaches on a MacBook mic, so only shouting ever stopped it).
+            room = min(0.035, max(0.012, 3.0 * self.last_noise))
+            if stream is not None and self.echo_free:
+                # Our own voice is already taken out of the mic: a normal speaking voice is enough, speakers or not.
+                st["floor"], st["need"] = room, 3
+            elif stream is not None and self.using_speakers():
                 # The mic hears every word we say: ask for a clearer, longer sound before pausing to check.
-                st["boost"], st["need"] = 1.5, 4
+                st["floor"], st["boost"], st["need"] = room, 1.5, 4
             elif stream is not None:
                 # Earbuds or headphones: the mic hears little of us, so a normal speaking voice is enough
                 # (the old fixed bar was about three times the level of ordinary speech on a MacBook mic).
-                st["floor"] = min(0.035, max(0.012, 3.0 * self.last_noise))
+                st["floor"] = room
             if stream is not None:
                 st["wake"] = self._wake_model_for_barge()
                 if st["wake"] is not None and hasattr(st["wake"], "reset"):
@@ -1004,7 +1109,7 @@ class Voice:
                         break
                     if wav:
                         env = self._envelope(wav)
-                        proc = subprocess.Popen(["afplay", wav])
+                        proc = helper.play(wav) if helper is not None else subprocess.Popen(["afplay", wav])
                     elif macos.IS_MAC:
                         proc = subprocess.Popen(["say", "-v", config.TTS_VOICE, sentence])
                     else:
@@ -1031,6 +1136,11 @@ class Voice:
                     stream.close()
                 if mic_locked:
                     self._mic_lock.release()
+                if st.get("pauses") or config.WAKE_DEBUG:
+                    log.info("talking over: %s, paused to check %d time(s), %s", "echo cancelled" if self.echo_free
+                             else ("speakers" if self.using_speakers() else "headphones"), st.get("pauses", 0),
+                             "you stopped it" if self.barged else "it finished")
+                self.echo_free = False
         self.last_spoken, self.spoke_end, self.speaking_text, self.speaking = clean, time.time(), "", False
         self.follow_until = time.time() + 15 if clean.rstrip().endswith("?") and barge else 0.0   # asked something: no wake word needed to answer
         if self.visualizer is not None:
@@ -1039,6 +1149,15 @@ class Voice:
         if not self.barged and settle:
             time.sleep(0.8 if self.using_speakers() else 0.4)   # let the room's echo die down before listening again
         self.last_active = time.time()
+
+    def _echo_helper(self):
+        """The macOS echo cancelling helper if it's built and running (it builds in the background on first use)."""
+        if self._echo is None:
+            from .macaudio import EchoFree, enabled
+            if not enabled():
+                return None
+            self._echo = EchoFree()
+        return self._echo.get()
 
     def close(self):
         """Shutdown: stop talking now (afplay/say are separate processes and would otherwise keep going)."""
@@ -1050,6 +1169,8 @@ class Voice:
                 proc.wait(timeout=2)
             except Exception:
                 pass
+        if self._echo is not None:
+            self._echo.close()
 
     # Checked in this order on purpose: a refusal word anywhere in the reply wins, even if the
     # same reply also contains a word from _CONFIRM_YES ("no, don't do it" contains "do it";
