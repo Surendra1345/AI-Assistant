@@ -134,7 +134,17 @@ def main():
                     help="on: start Jarvis at login and again after a crash; off: stop that; status: show it")
     ap.add_argument("--hearing-test", action="store_true",
                     help="read a few lines out loud and see which Whisper model hears you best, and how fast")
+    ap.add_argument("--get-parakeet", action="store_true",
+                    help="download the Parakeet speech model (about 670 MB, checked file by file) so STT_ENGINE=parakeet works")
+    ap.add_argument("--ptt-test", action="store_true",
+                    help="check the push-to-talk shortcut (PTT_KEY): shows when it's pressed and let go")
     args = ap.parse_args()
+    if args.get_parakeet:
+        from . import parakeet
+        sys.exit(parakeet.main())
+    if args.ptt_test:
+        from . import hotkey
+        sys.exit(hotkey.main())
     if args.hearing_test:
         from . import hearing
         sys.exit(hearing.main())
@@ -186,6 +196,18 @@ def main():
         voice = Voice()
         if hasattr(voice, "close"):
             shutdown.add(voice.close, "speech")
+        ptt_note = voice.start_push_to_talk() if hasattr(voice, "start_push_to_talk") else ""
+        if ptt_note:
+            print(ptt_note)
+        if getattr(voice, "stt_engine", "whisper") == "parakeet":
+            from . import parakeet
+            why = parakeet.problem()
+            if why:
+                voice.stt_engine = "whisper"
+                print(f"(STT_ENGINE=parakeet, but {why}. Using Whisper {config.WHISPER_MODEL} for now.)")
+            else:
+                print("Hearing: Parakeet (on this Mac). Whisper takes over if it ever can't run.")
+                parakeet.preload()
         remote_token = ""
         if config.REMOTE_ACCESS:
             import queue
@@ -213,7 +235,9 @@ def main():
               else f"Voice: {config.TTS_VOICE} (add ELEVENLABS_API_KEY to .env to use the Vikram voice).")
     if voice:
         talk_over = "Talk over it to interrupt, or press Enter." if getattr(voice, "barge_enabled", lambda: False)() else "Press Enter to stop it talking."
-        if voice.using_speakers():
+        if getattr(voice, "ptt_mode", "off") == "only":
+            print(f"Hold {voice.ptt_display} and talk; let go when you're done. {talk_over} Say 'shut down' to quit.")
+        elif voice.using_speakers():
             print(f"Using the laptop speakers: say '{config.WAKE_WORD.replace('_', ' ')}' to start, then keep talking without it until "
                   f"you've been quiet a while or say 'thanks' or 'goodbye'. {talk_over} Say 'shut down' to quit.")
         else:

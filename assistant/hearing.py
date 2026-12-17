@@ -1,11 +1,12 @@
-"""Hearing test: which Whisper model gets YOUR words right, and how fast.
+"""Hearing test: which speech model gets YOUR words right, and how fast.
 
     python -m assistant --hearing-test
 
 You read a few short lines like the ones you say to Jarvis. Each recording is written down by every model in the
-list (the one in .env first), and you see, for each model, how many of your words it got right and how many seconds it
-took per line. Then it says which model to use and the line to put in .env. Nothing is changed for you.
-Downloads each model it hasn't got yet the first time (small.en about 0.5 GB, distil-large-v3 about 1.5 GB)."""
+list (the one in .env first): the Whisper models and Parakeet. You see, for each, how many of your words it got right
+and how many seconds it took per line. Then it says which to use and the line to put in .env. Nothing is changed
+for you. Downloads each Whisper model it hasn't got yet the first time (small.en about 0.5 GB, distil-large-v3 about
+1.5 GB); Parakeet (about 670 MB) is only downloaded if you say yes when it asks."""
 from __future__ import annotations
 
 import difflib
@@ -21,6 +22,7 @@ LINES = [
     "What's the weather in Hyderabad tomorrow",
 ]
 MODELS = ["small.en", "distil-large-v3", "medium.en"]
+PARAKEET = "parakeet"       # the Parakeet entry in the comparison (STT_ENGINE=parakeet)
 
 
 def _words(text: str) -> list:
@@ -41,6 +43,23 @@ def pick(results: dict) -> str:
     every reply feel late); on a tie, the faster one."""
     usable = {m: r for m, r in results.items() if r["seconds"] <= 2.5} or results
     return max(usable, key=lambda m: (round(usable[m]["accuracy"], 2), -usable[m]["seconds"]))
+
+
+def advice(best: str, current: str) -> str:
+    """What to tell the user once `best` won and `current` is what .env uses now."""
+    if best == current:
+        return f"Keep {best}: it heard you best for its speed."
+    if best == PARAKEET:
+        return "Use Parakeet: put this line in your .env file, then restart Jarvis:\n    STT_ENGINE=parakeet"
+    lines = ([] if config.STT_ENGINE != "parakeet" else ["STT_ENGINE=whisper"]) + [f"WHISPER_MODEL={best}"]
+    return (f"Use Whisper {best}: put {'these lines' if len(lines) > 1 else 'this line'} in your .env file, then restart Jarvis:\n"
+            + "\n".join("    " + ln for ln in lines))
+
+
+def order(current: str, parakeet_ready: bool) -> list:
+    """The models to compare: what .env uses first, then the rest (Parakeet only if it can run)."""
+    names = MODELS + ([PARAKEET] if parakeet_ready else [])
+    return [current] + [m for m in names if m != current]
 
 
 def score(model_name: str, recordings: list, transcribe) -> dict:
@@ -74,10 +93,18 @@ def main() -> int:
         print("I didn't hear any of the lines. Run 'python -m assistant --doctor' to check the microphone.")
         return 1
 
-    from faster_whisper import WhisperModel
+    # Every model hears the same level Jarvis gives its own model (a quiet mic is turned up first), so the test
+    # matches what happens when you talk to Jarvis.
+    recordings = [(said, Voice.level_up(audio)) for said, audio in recordings]
+    from . import parakeet
+    current = PARAKEET if config.STT_ENGINE == "parakeet" else config.WHISPER_MODEL
+    ready = _parakeet_ready(parakeet)
     loaded = {}
 
     def transcribe(name, audio):
+        if name == PARAKEET:
+            return parakeet.transcribe(audio)[0]
+        from faster_whisper import WhisperModel
         if name not in loaded:
             print(f"  (loading {name}: the first time it downloads, which can take a few minutes)")
             loaded[name] = WhisperModel(name, device="cpu", compute_type="int8")
@@ -86,9 +113,10 @@ def main() -> int:
                                           condition_on_previous_text=False)
         return " ".join(s.text.strip() for s in segs).strip()
 
-    order = [config.WHISPER_MODEL] + [m for m in MODELS if m != config.WHISPER_MODEL]
     results = {}
-    for name in order:
+    for name in order(current, ready):
+        if name == PARAKEET and not ready:
+            continue
         try:
             transcribe(name, recordings[0][1])           # load (and warm up) before timing
             results[name] = score(name, recordings, transcribe)
@@ -104,8 +132,29 @@ def main() -> int:
             print(f"    {mark} {got!r}")
     best = pick(results)
     print()
-    if best == config.WHISPER_MODEL:
-        print(f"Keep {best}: it heard you best for its speed.")
-    else:
-        print(f"Use {best}: put this line in your .env file, then restart Jarvis:\n    WHISPER_MODEL={best}")
+    print(advice(best, current))
     return 0
+
+
+def _parakeet_ready(parakeet, ask=input) -> bool:
+    """True when Parakeet can be part of the test. Offers the download (only on a yes) if that's all that's missing."""
+    why = parakeet.runtime_problem()
+    if why:
+        print(f"(Parakeet is left out: {why}.)\n")
+        return False
+    if parakeet.installed():
+        return True
+    try:
+        yes = ask(f"Parakeet isn't downloaded yet (about {parakeet.SIZE_MB} MB). Download it now to compare it too? [y/N] ")
+    except EOFError:
+        yes = ""
+    if not yes.strip().lower().startswith("y"):
+        print("(Leaving Parakeet out. You can get it later with: python -m assistant --get-parakeet)\n")
+        return False
+    try:
+        parakeet.install(lambda f: None)
+    except parakeet.Unavailable as e:
+        print(f"(Couldn't download Parakeet: {e}. Leaving it out.)\n")
+        return False
+    print("(Parakeet downloaded and checked.)\n")
+    return True

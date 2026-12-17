@@ -3,7 +3,7 @@
 What Jarvis has to do, taken from Surendra's own examples since Dec 15. The bar is how Alexa, Gemini Live and a Claude
 voice call behave. Run the automated part after every change. If any line fails, the change isn't done:
 
-    python -m pytest -q tests/test_acceptance.py tests/test_quiet_mic_dec17.py tests/test_realistic_conversations.py tests/test_faults.py
+    python -m pytest -q tests/test_acceptance.py tests/test_quiet_mic_dec17.py tests/test_realistic_conversations.py tests/test_faults.py tests/test_push_to_talk_parakeet.py
 
 "Mac" items can only be checked by talking to Jarvis on the MacBook. Last automated run: all passing (Dec 17).
 
@@ -19,6 +19,9 @@ voice call behave. Run the automated part after every change. If any line fails,
 | 6 | It starts understanding while you are still talking (streaming) | Not built yet |
 | 31 | When the Mac's microphone level is turned down, it says so at startup and when your voice comes through faintly, with the setting to change, and never tells you to raise the bar | `test_quiet_mic_dec17.py` |
 | 32 | A soft voice that Whisper's speech detector drops is still transcribed | `test_a_soft_voice_the_speech_detector_drops_is_still_transcribed` |
+| 34 | Push to talk: hold Control+Space (`PUSH_TO_TALK=on` or `only`) and everything said while it's held is heard, however quietly, with no wake word | `test_push_to_talk_parakeet.py`; Mac: `python -m assistant --ptt-test`, then a real request |
+| 35 | Pressing the push-to-talk key while Jarvis talks, waits for the wake word or waits for a follow-up listens at once | `test_push_to_talk_parakeet.py` |
+| 36 | Parakeet can hear you instead of Whisper (`STT_ENGINE=parakeet`), Whisper takes over if Parakeet can't run, and the hearing test compares them | `test_push_to_talk_parakeet.py`; Mac: `--get-parakeet`, then `--hearing-test` |
 
 ## Answering fast
 

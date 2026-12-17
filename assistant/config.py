@@ -57,6 +57,16 @@ INPUT_DEVICE = os.environ.get("INPUT_DEVICE", "auto")
 # lines and shows which model got your words right, and how fast, so you can pick (distil-large-v3 hears accents and
 # names much better, at about 1.5 GB to download).
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
+# Which speech model writes down what you said: "whisper" (WHISPER_MODEL below) or "parakeet" (NVIDIA Parakeet v3 on
+# the CPU: faster, invents fewer words; download it once with: python -m assistant --get-parakeet). If Parakeet can't
+# run, Jarvis says why once and uses Whisper. "python -m assistant --hearing-test" compares them on your voice.
+STT_ENGINE = (os.environ.get("STT_ENGINE", "whisper") or "whisper").strip().lower()
+# Push to talk: hold PTT_KEY and talk, let go when you're done. No wake word, and nothing has to guess when you
+# started or stopped talking. "on" = the shortcut as well as the wake word; "only" = the microphone is open only
+# while you hold it; "off" = wake word only (as before). Check the shortcut works with: python -m assistant --ptt-test
+PUSH_TO_TALK = (os.environ.get("PUSH_TO_TALK", "off") or "off").strip().lower()
+PTT_KEY = os.environ.get("PTT_KEY", "ctrl+space") or "ctrl+space"
+PTT_MAX_SECONDS = float(os.environ.get("PTT_MAX_SECONDS", "60") or 60)   # longest you can hold it for one request
 # Extra words to expect: names, companies, places, comma separated ("Ramya, Airbus, Hyderabad").
 WHISPER_HINTS = os.environ.get("WHISPER_HINTS", "")
 # Below this Whisper confidence (avg log-prob, 0 = certain), Jarvis asks "Did you say ...?" before doing anything.
