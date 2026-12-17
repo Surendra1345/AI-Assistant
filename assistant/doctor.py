@@ -40,7 +40,7 @@ class Doctor:
         self.out(f"Jarvis doctor ({'quick' if self.quick else 'full'} check)\n")
         for check in (self.python, self.packages, self.settings, self.log_file, self.port, self.microphone,
                       self.whisper, self.groq, self.claude, self.ollama, self.voices, self.mac_permissions,
-                      self.whatsapp, self.phone_alerts, self.auto_start):
+                      self.whatsapp, self.phone_alerts, self.talk_over, self.auto_start):
             try:
                 check()
             except Exception as e:                       # a check that breaks is itself a finding, never a crash
@@ -305,6 +305,22 @@ class Doctor:
         else:
             self.add(WARN, "WhatsApp", "app not found in Applications", "install WhatsApp from the App Store to send messages by voice")
 
+    def talk_over(self):
+        """Talking over Jarvis on the speakers needs macOS echo cancellation: build its helper now, so a problem
+        shows up here rather than as Jarvis not hearing you mid-answer."""
+        from . import macaudio
+        if not macos.IS_MAC:
+            return
+        if not macaudio.enabled():
+            self.add(OK, "Talking over Jarvis", "echo cancellation is off (ECHO_CANCEL=0): use headphones to interrupt it")
+            return
+        path, why = macaudio.build()
+        if path is None:
+            self.add(WARN, "Talking over Jarvis", f"on the laptop speakers you'll need to talk loudly: {why}",
+                     "or use headphones, where a normal voice is enough")
+            return
+        self.add(OK, "Talking over Jarvis", f"echo cancelling helper ready ({path})")
+
     def auto_start(self):
         """A second Jarvis started by itself holds the microphone and answers too. Only looks; changes nothing."""
         from . import lifecycle
@@ -313,9 +329,18 @@ class Doctor:
         if not starts and not copies:
             self.add(OK, "Auto-start", "nothing starts Jarvis by itself, and no other copy is running")
             return
+        from . import autostart
         for what, off in starts:
+            if autostart.is_ours(what):
+                self.add(OK, "Starts at login", "on: Jarvis starts when you log in and again after a crash",
+                         "turn it off with: python -m assistant --autostart off")
+                continue
             self.add(WARN, "Auto-start", f"{what} starts Jarvis by itself", f"to turn it off, run: {off}")
+        ours = any(autostart.is_ours(what) for what, _ in starts)
         for pid, who, cmd in copies:
+            if ours and "launchd" in who:
+                self.add(OK, "Jarvis running in the background", f"process {pid}, the copy that starts at login")
+                continue
             self.add(WARN, "Another Jarvis running", f"process {pid}, started by {who}: {cmd[:90]}",
                      f"stop it with: kill {pid}" + ("" if starts else
                      ". If it comes back after a restart or login, check System Settings > General > Login Items "

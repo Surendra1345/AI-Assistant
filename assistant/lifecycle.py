@@ -223,6 +223,10 @@ def stop_previous(wait: float = 5.0, interactive=None) -> str:
         time.sleep(0.1)
     if _alive(pid):
         return f"An earlier Jarvis (process {pid}) didn't stop when asked. Run: kill -9 {pid}"
+    from . import autostart
+    if ("launchd" in who or "Jarvis.app" in who) and autostart.plist_path().exists():
+        return (f"Took over from the Jarvis that started at login (process {pid}). It stays stopped while you use this "
+                f"one and starts again at your next login, or now with: python -m assistant --autostart on")
     hint = (" To see what starts it and how to turn that off, run: python -m assistant --doctor"
             if "launchd" in who or "Jarvis.app" in who else "")
     return (f"Stopped an earlier Jarvis that was still running (process {pid}, started by {who}). "

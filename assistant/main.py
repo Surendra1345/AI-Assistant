@@ -130,10 +130,15 @@ def main():
                      help="run full diagnostics (mic, models, mail, phone server) and exit, instead of starting the assistant")
     ap.add_argument("--doctor", action="store_true",
                     help="check the mic, Whisper, Groq, voices and macOS permissions, say what to fix, and exit")
+    ap.add_argument("--autostart", nargs="?", const="status", choices=["on", "off", "status"],
+                    help="on: start Jarvis at login and again after a crash; off: stop that; status: show it")
     args = ap.parse_args()
     if args.doctor:
         from . import doctor
         sys.exit(doctor.main([]))
+    if args.autostart:
+        from . import autostart
+        sys.exit(autostart.main(args.autostart))
 
     # Health checks need to know which mode we're in before they run, so --text never requires a
     # working mic/Whisper model just to start (it was unconditionally checking both beforehand).
@@ -145,7 +150,9 @@ def main():
         except lifecycle.AlreadyRunning as e:
             print(f"({e})")
             logger.warning("not starting: %s", e)
-            sys.exit(1)
+            # The copy started at login exits cleanly here, so launchd doesn't keep starting it again.
+            from . import autostart
+            sys.exit(0 if autostart.started_by_login() else 1)
         if note:
             print(f"({note})")
         lifecycle.write_pid()            # straight away, so a copy started right after this one sees it
@@ -184,7 +191,10 @@ def main():
             remote_token = config.REMOTE_ACCESS_TOKEN or secrets.token_urlsafe(16)
         if config.SHOW_VISUALIZER or config.REMOTE_ACCESS:
             from .webserver import WebVisualizer
-            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER, token=remote_token)
+            from . import autostart
+            # The copy started at login (or again after a crash) doesn't open a browser tab by itself.
+            vis = WebVisualizer(request_queue=request_queue, open_browser=config.SHOW_VISUALIZER and not autostart.started_by_login(),
+                                token=remote_token)
             vis.start()
             voice.visualizer = vis
             shutdown.add(vis.stop, "visualizer")

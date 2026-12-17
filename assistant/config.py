@@ -63,6 +63,7 @@ TTS_ENGINE = os.environ.get("TTS_ENGINE", "piper")
 PIPER_MODEL = os.environ.get("PIPER_MODEL", str(HOME / "voices" / "en_US-ryan-medium.onnx"))
 BARGE_WAKE = os.environ.get("BARGE_WAKE", "1")             # saying the wake word while it talks always stops it and listens; 0 = off
 BARGE_IN = os.environ.get("BARGE_IN", "auto")             # talk over it to interrupt (speakers too: it pauses and checks it isn't its own voice); 0 = never
+ECHO_CANCEL = os.environ.get("ECHO_CANCEL", "auto")      # Mac: hear you over its own voice with macOS echo cancellation (built with swiftc once); 0 = off
 # Where Whisper runs. "auto" = the CPU (int8): reliable and fast enough on Apple Silicon. "mps" = the Apple GPU,
 # which CTranslate2 itself calls experimental; if it ever gives no words for clear speech, Jarvis switches to the CPU.
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
