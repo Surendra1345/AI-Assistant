@@ -232,6 +232,10 @@ def whatsapp_send(contact: str, message: str, _name: str = "", _number: str = ""
         # Never press Enter in some other app: the keystroke would go wherever the cursor happens to be.
         return (f"I opened WhatsApp with your message to {_name} typed in, but WhatsApp didn't come to the front, "
                 "so I didn't press send. Press Enter in WhatsApp to send it.")
+    if not macos.accessibility_ok():
+        # Without it the key press below fails, and before this you only saw an error in the terminal.
+        return (f"WhatsApp is open with your message to {_name} typed in, but I can't press send: "
+                f"{macos.ACCESSIBILITY_HOW}. For now, press Enter in WhatsApp to send it.")
     macos.osascript('tell application "System Events" to tell process "WhatsApp" to key code 36')   # Return
     return f"I pressed send in WhatsApp for your message to {_name}."
 
@@ -274,6 +278,9 @@ def _whatsapp_via_search(name: str, message: str) -> str:
     if r.returncode != 0:
         return "I couldn't open WhatsApp. Is the WhatsApp app installed on this Mac?"
     time.sleep(min(config.WHATSAPP_SEND_DELAY, 3))
+    if not macos.accessibility_ok():
+        return (f"I opened WhatsApp, but I can't search or type in it: {macos.ACCESSIBILITY_HOW}. For now, search for "
+                f"{name} in WhatsApp and send it yourself.")
     out = macos.osascript(_SEARCH_SCRIPT, name, message, timeout=30)
     if out == "not-front":
         return (f"WhatsApp didn't come to the front, so I stopped before typing anything. Open WhatsApp, search for "

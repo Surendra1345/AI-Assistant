@@ -62,6 +62,9 @@ class Voice:
         self.last_miss = 0.0         # loudest sound in a recording that timed out with nobody speaking
         self.last_drop = ""          # why transcribe() returned no words for audio that had sound in it
         self._quiet_hint_at = 0.0
+        self.quiet_floor = 0.0       # learned this session: you speak more quietly than the usual bar (0 = not yet)
+        self._lowered = None         # (how loud you were, the old bar, the new bar) to say once
+        self._last_prompt = None     # the listening line last printed (printed again only when it changes)
         self.last_level = 0.0        # typical level of the last recording (to suggest a MIC_THRESHOLD for a noisy room)
         self._noise_at, self._noise_count = 0.0, 0
         self._playing = None         # the afplay/say process speaking right now (stopped on shutdown)
@@ -241,6 +244,8 @@ class Voice:
         self.last_rms, self.last_miss = 0.0, 0.0
         preroll, chunks, levels, levels_spoken, peak = deque(maxlen=5), [], [], [], 0.0
         started, quiet, t0, t_start, n = False, 0.0, time.time(), 0.0, 0
+        if self.quiet_floor:                        # you've been heard just under the bar before: use the lower one
+            min_threshold = min(min_threshold, self.quiet_floor)
         threshold = self.speech_threshold(0.0, min_threshold)
         while interruptible and self.speaking:      # another thread is talking: don't record our own voice
             time.sleep(0.05)
@@ -283,6 +288,7 @@ class Voice:
                         chunks = list(preroll)
                     elif time.time() - t0 > first_word_timeout:
                         self.last_threshold = threshold
+                        self._learn_quiet_voice(threshold)
                         return np.zeros(0, dtype="float32")
                     continue
                 chunks.append(data)
@@ -304,7 +310,25 @@ class Voice:
         but never above MIC_THRESHOLD_CAP, so ordinary speech always gets through. MIC_THRESHOLD overrides."""
         if config.MIC_THRESHOLD > 0:
             return config.MIC_THRESHOLD
+        if 0 < noise < 0.001:
+            # A very quiet room (a MacBook mic in a still room reads 0.0001 to 0.0005): a soft voice at 0.003 is still
+            # several times the room, so it should count. A fixed 0.006 left it "listening" while you talked.
+            min_threshold = min(min_threshold, max(0.0025, 5.0 * noise))
         return min(max(min_threshold, 3.0 * noise), max(min_threshold, config.MIC_THRESHOLD_CAP))
+
+    def _learn_quiet_voice(self, bar: float):
+        """Nobody crossed the bar, but something clearly above the room came close: most likely you, speaking softly
+        or a little far away. Lower the bar for the rest of this session instead of asking you to edit .env."""
+        loud, noise = self.last_miss, self.last_noise
+        if config.MIC_THRESHOLD > 0 or loud <= 0 or loud >= bar or loud < 0.4 * bar:
+            return
+        if loud < 4.0 * max(noise, 0.0004):          # barely above the room: a hum, not a voice
+            return
+        new = max(0.0015, 0.75 * loud, 2.5 * noise)
+        if self.quiet_floor and new >= self.quiet_floor:
+            return
+        self.quiet_floor, self._lowered = new, (loud, bar, new)
+        logging.getLogger("voice").info("quiet voice: loudest %.4f under bar %.4f, bar now %.4f", loud, bar, new)
 
     def _dropped(self, why: str):
         """Say on screen (and in the log) that something was heard but not acted on, and why."""
@@ -331,6 +355,12 @@ class Voice:
     def _hint_if_too_quiet(self):
         """A recording timed out with nobody speaking. If there WAS sound, just under the bar, say so (now and
         then, not every 10 s), so a quiet mic isn't mistaken for a deaf one."""
+        if self._lowered:
+            loud, bar, new = self._lowered
+            self._lowered, self._quiet_hint_at = None, time.time()
+            self._dropped(f"I could hear you, but more quietly than my bar (loudest {loud:.4f}, bar {bar:.4f}). "
+                          f"I've lowered it to {new:.4f} for now, so please say that again")
+            return
         loud, bar, noise = self.last_miss, self.last_threshold, self.last_noise
         if loud <= 0 or bar <= 0 or loud < 0.5 * bar or loud < 1.5 * noise or time.time() - self._quiet_hint_at < 20:
             return
@@ -555,8 +585,11 @@ class Voice:
             # Say what's actually true right now, not a fixed message every time: if the follow-up
             # window is still open, the user does NOT need to repeat the wake word, and they should
             # be told so instead of seeing the same "say hey jarvis" prompt regardless of state.
-            print(f"Listening for '{config.WAKE_WORD.replace('_', ' ')}' (say it, then your request). Or press Enter, then just talk."
-                  if expecting_wake else "(still listening - just talk, no need for the wake word yet)")
+            line = (f"Listening for '{config.WAKE_WORD.replace('_', ' ')}' (say it, then your request). Or press Enter, then just talk."
+                    if expecting_wake else "(still listening - just talk, no need for the wake word yet)")
+            if line != self._last_prompt:                # once per change, not every 10 s while nobody talks
+                print(line)
+                self._last_prompt = line
             prompt = f"Hey {wake}. {wake}, what time is it?" if expecting_wake else None
             audio = self.record(max_seconds=config.MAX_REQUEST_SECONDS, silence_seconds=config.PAUSE_SECONDS, first_word_timeout=10, min_threshold=0.006)
             if self.barged:                       # talked over the reply while this was waiting for it to finish
@@ -1013,7 +1046,11 @@ class Voice:
             st["boost"] = min(st.get("boost", 1.0) * 1.4, 3.0 * st["boost0"])
         elif not text:                                     # a noise: a little less jumpy too
             st["boost"] = min(st.get("boost", 1.0) * 1.2, 3.0 * st["boost0"])
-        if self._barge_word(heard, text) or (text and self.last_conf > -1.1 and not self._JUNK.match(text)):
+        log.info("talking over: heard %r (kept %r, confidence %.2f)", heard, text, self.last_conf)
+        # Clear speech only: a sound the echo canceller can't remove (an app's chime as it opens, a notification)
+        # comes back from Whisper as a few low-confidence words ("The second ducky" right after "Opening WhatsApp").
+        # Missing a real interruption costs little: you're heard as soon as the sentence ends.
+        if self._barge_word(heard, text) or (text and self.last_conf > -0.8 and not self._JUNK.match(text)):
             self._stop_playing(proc)                       # (SIGCONT too, so a paused afplay can take the terminate)
             self.barge_audio, self.barge_text = None, text or heard
             return True
@@ -1036,6 +1073,7 @@ class Voice:
     def speak(self, text: str, barge: bool = True, settle: bool = True):
         clean = self.tts_clean(text)
         print(f"Assistant: {text}")
+        self._last_prompt = None                        # after a reply, say again how to talk to it
         self._start_ptt()
         if self.visualizer is not None:
             self.visualizer.set_mode("speaking")

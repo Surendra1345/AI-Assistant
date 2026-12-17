@@ -2,6 +2,7 @@
 Anything that doesn't match returns None and goes to the full agent."""
 import logging
 import re
+import time
 from typing import Optional
 
 from . import phrasing, tools
@@ -44,10 +45,17 @@ _DONE = re.compile(r"^\W*mark\s+(?:to-?do\s+)?#?(\d+)\s+(?:as\s+)?done\W*$", re.
 # "open chrome and search for cheap flights", "search cricket score in chrome", "search lofi music on youtube".
 # Only when a browser or site is named: a plain "search X" wants a spoken answer, so it goes to the brain.
 _SITES = r"(google|youtube|maps|google maps|amazon|github)"
+_GO = r"(?:open(?:\s+up)?|go\s+to|goto|switch\s+to|launch|start|bring\s+up|use)"
+_BROWSERS = r"(?P<browser>(?:google\s+)?chrome|safari|firefox|brave|(?:microsoft\s+)?edge|arc|the\s+browser|browser)"
+_SEARCH_VERB = r"(?:search|google|look\s+up|look\s+for|find|type)"
 _BROWSER_SEARCH = [
-    re.compile(r"^\W*(?:please\s+)?open\s+(?:google\s+)?(?:chrome|the browser|browser)\s+(?:and\s+)?(?:then\s+)?"
-               r"(?:search|google|look up|type)\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
-    re.compile(r"^\W*(?:please\s+)?(?:search|google|look up)\s+(?:for\s+)?(?P<q>.+?)\s+(?:in|on|using)\s+(?:google\s+)?chrome\W*$", re.I),
+    # "open chrome and search for X", "go to Chrome and search for this one", "launch safari, then look up X"
+    re.compile(r"^\W*(?:(?:hey\s+)?jarvis\W+)?(?:please\s+)?(?:can\s+you\s+)?" + _GO + r"\s+(?:the\s+)?" + _BROWSERS
+               + r"\W+(?:and\s+)?(?:then\s+)?" + _SEARCH_VERB + r"\s+(?:for\s+|about\s+)?(?P<q>.+?)\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?(?:search|google|look\s+up)\s+(?:for\s+)?(?P<q>.+?)\s+(?:in|on|using)\s+" + _BROWSERS + r"\W*$", re.I),
+    # "in chrome, search for X", "search in chrome for X"
+    re.compile(r"^\W*(?:please\s+)?(?:in|on)\s+" + _BROWSERS + r"\W+" + _SEARCH_VERB + r"\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?" + _SEARCH_VERB + r"\s+(?:in|on)\s+" + _BROWSERS + r"\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
     re.compile(r"^\W*(?:please\s+)?(?:open\s+" + _SITES + r"\s+(?:and\s+)?)?(?:search|look up|find)\s+(?:for\s+)?(?P<q>.+?)\s+(?:in|on)\s+(?P<site>"
                + _SITES[1:-1] + r")\W*$", re.I),
     re.compile(r"^\W*(?:please\s+)?open\s+(?P<site>" + _SITES[1:-1] + r")\s+(?:and\s+)?(?:then\s+)?(?:search|look up|find|type)\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
@@ -85,18 +93,73 @@ def spoken_error(out: str) -> str:
     return f"That didn't work: {body}." if body else "That didn't work. The details are in the terminal."
 
 
+_BROWSER_NAMES = {"chrome": "Google Chrome", "google chrome": "Google Chrome", "safari": "Safari", "firefox": "Firefox",
+                  "brave": "Brave Browser", "edge": "Microsoft Edge", "microsoft edge": "Microsoft Edge", "arc": "Arc"}
+
+# What the last command opened, so the next one can carry on in it: "open chrome" ... "search for cricket score"
+# searches in Chrome; "open whatsapp" ... "send hi to Ramya" sends on WhatsApp. Only for a short while.
+FOLLOW_ON_SECONDS = 90
+_opened = {"app": "", "at": 0.0}
+
+
+def remember_opened(app: str):
+    _opened.update(app=(app or "").strip(), at=time.time())
+
+
+def recently_opened() -> str:
+    return _opened["app"] if time.time() - _opened["at"] < FOLLOW_ON_SECONDS else ""
+
+
+def _browser_app(name):
+    name = re.sub(r"\s+", " ", (name or "").strip().lower())
+    if not name or name in ("browser", "the browser"):
+        return None                                   # the default (BROWSER_APP, Google Chrome)
+    return _BROWSER_NAMES.get(name, name.title())
+
+
+_FOLLOW_SEARCH = re.compile(r"^\W*(?:(?:and|now|then|ok|okay)\W+)*(?:please\s+)?(?:can\s+you\s+)?(?:search|google|look\s+up|look\s+for)"
+                            + r"\s+(?:for\s+|about\s+)?(?P<q>.+?)(?:\s+(?:there|in\s+it|in\s+there))?\W*$", re.I)
+
+
+_VAGUE = re.compile(r"^(?:it|this|that|them|those|this one|that one|the same|what you (?:said|found)|that thing)$", re.I)
+
+
 def _browser_search(text: str):
     for pat in _BROWSER_SEARCH:
         if m := pat.match(text):
+            if _VAGUE.match(m.group("q").strip()):
+                return None        # "search for this one": the brain knows what "this" is from the conversation
             site = (m.groupdict().get("site") or "google").lower()
-            return m.group("q").strip(), site
+            return m.group("q").strip(), site, _browser_app(m.groupdict().get("browser"))
+    app = recently_opened()
+    if app and _is_browser(app) and (m := _FOLLOW_SEARCH.match(text)) and not _VAGUE.match(m.group("q").strip()):
+        return m.group("q").strip(), "google", app
     return None
+
+
+def _is_browser(app: str) -> bool:
+    return bool(re.search(r"chrome|safari|firefox|brave|edge|\barc\b|browser", app or "", re.I))
+
+
+_OPEN_WA = re.compile(r"^\W*(?:please\s+)?" + _GO + r"\s+whats\s?app\W+(?:and\s+)?(?:then\s+)?", re.I)
+# After WhatsApp was named or just opened: "send hi to Ramya", "message Ravi saying I'm late", "tell Amma I'll call later"
+_WA_SHORT = [
+    re.compile(r"^\W*(?:please\s+)?send\s+(?:a\s+|an\s+)?(?!(?:the|my|this|that|these|those|a file|file)\b)(?P<msg>[\w' ]{1,30}?)"
+               r"(?:\s+(?:message|msg|text))?\s+to\s+(?P<who>[\w .'+-]{1,40}?)\W*$", re.I),
+    re.compile(r"^\W*(?:please\s+)?(?:message|text|msg)\s+(?P<who>[\w .'+-]{1,40}?)\s+(?:saying|that says|that|:)\s*(?P<msg>.+?)\s*$", re.I),
+]
 
 
 def _whatsapp(text: str):
     for pat in _WHATSAPP:
         if m := pat.match(text):
             return m.group("who").strip(), m.group("msg").strip()
+    opened = _OPEN_WA.match(text)
+    rest = text[opened.end():] if opened else (text if re.search(r"whats\s?app", recently_opened(), re.I) else "")
+    if rest:
+        for pat in _WHATSAPP + _WA_SHORT:
+            if m := pat.match(rest):
+                return m.group("who").strip(), m.group("msg").strip()
     return None
 
 
@@ -107,7 +170,11 @@ def _route(text: str) -> Optional[str]:
             # the AI brain sends it: you hear who and what, and nothing goes without a clear yes.
             return tools.execute_tool("whatsapp_send", {"contact": wa[0], "message": wa[1]})
         if bs := _browser_search(text):
-            return tools.execute_tool("browser_search", {"query": bs[0], "site": bs[1]})
+            args = {"query": bs[0], "site": bs[1]}
+            if bs[2]:
+                args["browser"] = bs[2]
+            remember_opened(bs[2] or "Google Chrome")
+            return tools.execute_tool("browser_search", args)
         if m := _VOL.match(text):
             return phrasing.humanize("set_volume", tools.set_volume(int(m.group(1))))
         if _TIME.match(text):
@@ -159,7 +226,9 @@ def _route(text: str) -> Optional[str]:
             return phrasing.humanize("open_file", tools.open_file(m.group(1).strip(), m.group(2)))
         if m := _APP.match(text):
             try:
-                return phrasing.humanize("open_app", tools.open_app(m.group(1).strip()))
+                said = phrasing.humanize("open_app", tools.open_app(m.group(1).strip()))
+                remember_opened(_BROWSER_NAMES.get(m.group(1).strip().lower(), m.group(1).strip()))
+                return said
             except Exception:
                 return None   # not an app ("open my resume"): let the full agent work out what was meant
     except Exception as e:

@@ -15,6 +15,30 @@ def osascript(script: str, *args: str, timeout: int = 30) -> str:
     return r.stdout.strip()
 
 
+_AX = {"at": 0.0, "ok": True}
+
+
+def accessibility_ok(max_age: float = 10.0) -> bool:
+    """Can Jarvis press keys and type in other apps? macOS only allows it when the app Jarvis runs from (Terminal, or
+    Jarvis.app at login) is on in System Settings > Privacy & Security > Accessibility. Reading this needs no
+    permission. True when it can't be checked, so a check that fails never blocks anything by itself."""
+    import time
+    if not IS_MAC:
+        return True
+    if time.time() - _AX["at"] < max_age:
+        return _AX["ok"]
+    try:
+        ok = osascript('tell application "System Events" to get UI elements enabled', timeout=10).strip().lower() != "false"
+    except Exception:
+        ok = True
+    _AX.update(at=time.time(), ok=ok)
+    return ok
+
+
+ACCESSIBILITY_HOW = ("macOS needs Accessibility turned on for Terminal: System Settings, Privacy and Security, "
+                     "Accessibility, switch on Terminal, then restart Terminal and me")
+
+
 def notification(title: str, message: str) -> None:
     if not IS_MAC:
         print(f"[notification] {title}: {message}")

@@ -271,7 +271,7 @@ def test_browser_search_falls_back_to_default_browser_without_chrome(monkeypatch
     ("open chrome and type hello world", "hello world", "google"),
 ])
 def test_chrome_phrases_go_straight_to_the_browser(said, query, site):
-    assert router._browser_search(said) == (query, site)
+    assert router._browser_search(said)[:2] == (query, site)
 
 
 @pytest.mark.parametrize("said", ["search the weather", "open chrome", "what's the news"])

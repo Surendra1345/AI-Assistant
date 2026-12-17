@@ -89,7 +89,8 @@ def test_a_fan_alone_is_not_speech(monkeypatch):
 
 def test_the_bar_never_goes_above_the_cap():
     assert Voice.speech_threshold(0.05, 0.006) == pytest.approx(config.MIC_THRESHOLD_CAP)
-    assert Voice.speech_threshold(0.0005, 0.006) == pytest.approx(0.006)
+    assert Voice.speech_threshold(0.002, 0.006) == pytest.approx(0.006)
+    assert Voice.speech_threshold(0.0005, 0.006) == pytest.approx(0.0025)    # a very still room: a soft voice counts
 
 
 def test_mic_threshold_setting_wins(monkeypatch):
@@ -99,7 +100,7 @@ def test_mic_threshold_setting_wins(monkeypatch):
 
 def test_too_quiet_speech_says_so_and_how_to_fix_it(monkeypatch, capsys):
     monkeypatch.setattr(config, "MIC_THRESHOLD", 0.0)
-    v = _voice_hearing(monkeypatch, [0.0005] * 5 + [0.005] * 10)    # talking, but just under the 0.006 bar
+    v = _voice_hearing(monkeypatch, [0.0005] * 5 + [0.0015] * 10)   # a sound just under the 0.0025 bar, too faint to learn from
     assert len(v.record(first_word_timeout=1.0, min_threshold=0.006)) == 0
     v._hint_if_too_quiet()
     out = capsys.readouterr().out

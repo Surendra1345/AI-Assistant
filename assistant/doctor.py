@@ -335,7 +335,12 @@ class Doctor:
                 self.add(OK, "Starts at login", "on: Jarvis starts when you log in and again after a crash",
                          "turn it off with: python -m assistant --autostart off")
                 continue
-            self.add(WARN, "Auto-start", f"{what} starts Jarvis by itself", f"to turn it off, run: {off}")
+            mine = what.startswith("LaunchAgent " + str(Path.home()))     # one in ~/Library/LaunchAgents
+            fix = (f"to turn it off, run: {off}" if not mine else
+                   "run: python -m assistant --autostart on to use Jarvis's own login start instead (it only restarts "
+                   "after a crash), or --autostart off to stop it starting by itself. Either moves this one to "
+                   "~/Assistant/old-launchagents")
+            self.add(WARN, "Auto-start", f"{what} starts Jarvis by itself", fix)
         ours = any(autostart.is_ours(what) for what, _ in starts)
         for pid, who, cmd in copies:
             if ours and "launchd" in who:
