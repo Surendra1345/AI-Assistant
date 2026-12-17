@@ -106,6 +106,18 @@ class Voice:
         self._noise_at, self._noise_count = 0.0, 0
         self._playing = None         # the afplay/say process speaking right now (stopped on shutdown)
         self._echo = None            # macOS echo cancellation (macaudio.EchoFree), started on first speak()
+        # Push to talk (hotkey.py): hold PTT_KEY and talk. ptt_mode is "off", "on" (as well as the wake word) or
+        # "only" (the mic is open only while it's held); it drops back to "off" if the shortcut can't be watched.
+        self.ptt_mode = config.PUSH_TO_TALK if config.PUSH_TO_TALK in ("on", "only") else "off"
+        self.ptt_held = threading.Event()   # the shortcut is down right now
+        self._ptt_pressed_at = 0.0          # when it was last pressed (a quick press still counts once)
+        self._ptt_used_at = 0.0             # when a press was last turned into a recording
+        self._hotkey = None
+        self.ptt_display = config.PTT_KEY
+        from collections import deque
+        self._recent = deque(maxlen=8)      # (time, float32 block) the mic heard last: the start of a push-to-talk request
+        # Which model writes down what you said: "whisper" or "parakeet" (falls back to whisper if Parakeet can't run).
+        self.stt_engine = "parakeet" if config.STT_ENGINE == "parakeet" else "whisper"
         self.echo_free = False       # True while a reply is played through it (the mic then hears you, not us)
         if macos.IS_MAC and config.ECHO_CANCEL not in ("0", "false", "off"):
             self._echo_helper()      # start building/starting it now, so it's ready by the first real answer
@@ -209,7 +221,7 @@ class Voice:
         print(f"Listening for '{config.WAKE_WORD.replace('_', ' ')}'...")
         failures = 0
         while True:
-            if self._listen_paused.is_set():
+            if self._listen_paused.is_set() or self.ptt_waiting():
                 return False
             try:
                 heard = self._wake_loop(model, sd)
@@ -245,7 +257,7 @@ class Voice:
             peaks, last_hint = [], 0.0
             last_read, silent_since = time.time(), None
             while True:
-                if self._listen_paused.is_set():
+                if self._listen_paused.is_set() or self.ptt_waiting():
                     return False
                 data, _ = stream.read(1280)
                 now = time.time()
@@ -254,6 +266,7 @@ class Voice:
                     return None
                 last_read = now
                 x = np.squeeze(data)
+                self._remember(x.astype("float32") / 32768.0, now)
                 if not np.any(x):
                     silent_since = silent_since or now
                     if now - silent_since > self.DEAD_SECONDS:
@@ -291,7 +304,7 @@ class Voice:
         threshold = self.speech_threshold(0.0, min_threshold)
         while interruptible and self.speaking:      # another thread is talking: don't record our own voice
             time.sleep(0.05)
-        if interruptible and self.barged:           # they talked over it: what they said is already waiting
+        if interruptible and (self.barged or self.ptt_waiting()):   # what they said is already waiting / they're holding the key
             return np.zeros(0, dtype="float32")
         with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
             last_read = time.time()
@@ -309,7 +322,8 @@ class Voice:
                 if self.visualizer is not None:
                     self.visualizer.set_level(min(1.0, rms * 12))   # mic RMS is tiny; scale up for the ring
                 if not started:
-                    if interruptible and (self._listen_paused.is_set() or self.speaking):
+                    self._remember(data, now)
+                    if interruptible and (self._listen_paused.is_set() or self.speaking or self.ptt_waiting()):
                         # confirm() needs the mic, or we've started talking (its barge-in listener needs it)
                         return np.zeros(0, dtype="float32")
                     preroll.append(data)
@@ -462,6 +476,17 @@ class Voice:
 
         return result.astype("float32")
 
+    @staticmethod
+    def level_up(audio):
+        """A quiet mic, turned up (up to 30x) so the speech model gets a healthy signal.
+        8x wasn't enough with the Mac's input volume turned down: a voice peaking at 0.01 still reached Whisper at
+        0.08 and its speech detector threw the whole recording away as silence."""
+        import numpy as np
+        peak = float(np.abs(audio).max()) if len(audio) else 0.0
+        if 0 < peak < 0.5:
+            return np.clip(audio * min(0.7 / peak, 30.0), -1.0, 1.0).astype("float32")
+        return audio
+
     def transcribe(self, audio, prompt=None, fast: bool = False) -> tuple[str, float]:
         """Transcribe audio. Return (text, confidence) where confidence is -9 (silent) to 1 (perfect).
         fast: a single guess per word (checking whether you talked over it has to be quick)."""
@@ -470,10 +495,11 @@ class Voice:
         import numpy as np
 
         peak = float(np.abs(audio).max())
-        if 0 < peak < 0.5:  # quiet mic: boost (up to 30x) so Whisper gets a healthy signal
-            # 8x wasn't enough with the Mac's input volume turned down: a voice peaking at 0.01 still reached
-            # Whisper at 0.08 and its speech detector threw the whole recording away as silence.
-            audio = np.clip(audio * min(0.7 / peak, 30.0), -1.0, 1.0).astype("float32")
+        audio = self.level_up(audio)
+        if self.stt_engine == "parakeet":
+            heard = self._transcribe_parakeet(audio, prompt)
+            if heard is not None:
+                return heard
         kw = dict(language=config.WHISPER_LANGUAGE, vad_filter=True, beam_size=1 if fast else config.WHISPER_BEAM, initial_prompt=prompt,
                   condition_on_previous_text=False)
         try:
@@ -503,6 +529,25 @@ class Voice:
             good, text = [], ""
         self.last_doubtful = bool(text) and looks_repeated(text)
         self.last_drop = "" if text else self._why_no_words(segments)
+        return text, self.last_conf
+
+    def _transcribe_parakeet(self, audio, prompt=None):
+        """(text, confidence) from Parakeet, or None when it can't run (then Whisper is used from now on, said once)."""
+        from . import parakeet
+        try:
+            text, conf = parakeet.transcribe(audio)
+        except Exception as e:
+            why = str(e) if isinstance(e, parakeet.Unavailable) else f"{type(e).__name__}: {str(e)[:160]}"
+            self.stt_engine = "whisper"
+            print(f"(Parakeet can't hear you right now: {why}. Using Whisper {config.WHISPER_MODEL} instead.)")
+            log.warning("Parakeet unavailable, using Whisper: %s", why)
+            return None
+        text = " ".join((text or "").split())
+        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt):
+            text = ""                               # the same guard as Whisper's: a hint echoed back on a breath
+        self.last_conf = conf if text else -9.0
+        self.last_doubtful = bool(text) and looks_repeated(text)
+        self.last_drop = "" if text else "Parakeet found no words in it"
         return text, self.last_conf
 
     @staticmethod
@@ -641,6 +686,131 @@ class Voice:
         self._ptt_thread = threading.Thread(target=loop, daemon=True)
         self._ptt_thread.start()
 
+    # ---- push to talk (PUSH_TO_TALK=on or only; see hotkey.py)
+    def start_push_to_talk(self, hotkey_factory=None) -> str:
+        """Start watching the shortcut. Returns the line to print at start ("" when push to talk is off)."""
+        if self.ptt_mode == "off":
+            return ""
+        from . import hotkey
+        make = hotkey_factory or hotkey.Hotkey
+        hk = make(config.PTT_KEY, self._ptt_down, self._ptt_up)
+        why = hk.start()
+        if why:
+            was, self.ptt_mode = self.ptt_mode, "off"
+            log.warning("push to talk unavailable: %s", why)
+            return (f"Push to talk isn't working: {why}. "
+                    + ("Listening for the wake word instead." if was == "only" else "The wake word still works."))
+        self._hotkey = hk
+        self.ptt_display = hk.shortcut.display if hk.shortcut else config.PTT_KEY
+        if self.ptt_mode == "only":
+            return (f"Push to talk: hold {self.ptt_display} while you talk and let go when you're done. "
+                    f"The microphone is off the rest of the time.")
+        return (f"Push to talk: hold {self.ptt_display} while you talk, or say "
+                f"'{config.WAKE_WORD.replace('_', ' ')}' as before.")
+
+    def _ptt_down(self):
+        self._ptt_pressed_at = time.time()
+        self.ptt_held.set()
+        if self.speaking:
+            self.stop_requested = True          # pressing it while Jarvis talks stops it and listens to you
+        if self.visualizer is not None:
+            self.visualizer.set_mode("listening")
+
+    def _ptt_up(self):
+        self.ptt_held.clear()
+
+    def ptt_waiting(self) -> bool:
+        """True while the shortcut is held, or after a press that hasn't been listened to yet."""
+        return self.ptt_mode != "off" and (self.ptt_held.is_set() or self._ptt_pressed_at > self._ptt_used_at)
+
+    def _remember(self, block, now: float):
+        """Keep the last half second the mic heard (while it's open anyway), so a push-to-talk request keeps the start
+        of what you said even though opening the recording takes a moment."""
+        self._recent.append((now, block))
+
+    def record_held(self, max_seconds: float = None, tail: float = 0.25):
+        """Record while the push-to-talk shortcut is held (and `tail` seconds after you let go, so the last word
+        isn't clipped). No loudness bar: everything you say while holding it counts, however quietly."""
+        import numpy as np
+        max_seconds = config.PTT_MAX_SECONDS if max_seconds is None else max_seconds
+        pressed = self._ptt_pressed_at
+        # what the open mic heard from just before the press (the wake word loop or record() had it open)
+        chunks = [np.asarray(b, dtype="float32").reshape(-1) for t, b in list(self._recent) if t >= pressed - 0.15]
+        self._recent.clear()
+        sd = self._audio()
+        block = 1600
+        # Counted in audio, not on the clock: the tail and the limit are so many 100 ms blocks of sound.
+        levels, after = [], 0
+        tail_blocks, max_blocks = math.ceil(tail * 16000 / block), int(max_seconds * 16000 / block)
+        self.last_rms = 0.0
+        with self._mic_lock, sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=block, device=self.input_device()) as stream:
+            while True:
+                data, _ = stream.read(block)
+                data = np.squeeze(data).astype("float32").reshape(-1).copy()
+                chunks.append(data)
+                rms = float(np.sqrt(np.mean(data ** 2))) if len(data) else 0.0
+                levels.append(rms)
+                self.last_rms = max(self.last_rms, rms)
+                if self.visualizer is not None:
+                    self.visualizer.set_level(min(1.0, rms * 12))
+                if not self.ptt_held.is_set():
+                    after += 1
+                    if after > tail_blocks:
+                        break
+                if len(levels) >= max_blocks:
+                    print(f"(you held {self.ptt_display} for {int(max_seconds)} s, so I stopped recording there. "
+                          f"PTT_MAX_SECONDS in .env sets the limit)")
+                    break
+        if levels:
+            self.last_noise = float(np.percentile(levels, 20))
+            self.last_level = float(np.median(levels))
+        self.last_threshold, self.last_miss = 0.0, 0.0
+        return np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")
+
+    def _listen_ptt(self) -> str:
+        """Record while the shortcut is held, then write down what was said. No wake word needed."""
+        self._ptt_used_at = time.time()
+        if self.visualizer is not None:
+            self.visualizer.set_mode("listening")
+        print(f"(listening while you hold {self.ptt_display})")
+        audio = self.record_held()
+        self._ptt_used_at = time.time()
+        if len(audio) < int(0.6 * 16000):            # held for less than about a third of a second
+            print(f"(that was too short to hear anything: hold {self.ptt_display} for as long as you're talking)")
+            return ""
+        text, conf = self.transcribe(audio, prompt=hints_prompt())
+        self.last_conf = conf
+        if not text:
+            self._noise_at = 0.0
+            self._no_words(audio)
+            return ""
+        self.note_faint()
+        rest = self.after_wake(text)             # "hey jarvis, what's the time" while holding it: drop the wake word
+        self.last_active = time.time()
+        return rest if rest else text
+
+    def _wait_ptt(self) -> str:
+        """PUSH_TO_TALK=only: the mic stays closed until the shortcut is held."""
+        line = f"Hold {self.ptt_display} and talk; let go when you're done."
+        if line != self._last_prompt:
+            print(line)
+            self._last_prompt = line
+        if self.visualizer is not None:
+            self.visualizer.set_mode("idle")
+        while not self.ptt_waiting():
+            if self._listen_paused.is_set():
+                self._wait_while_paused()
+                return ""
+            if self.barged:
+                return self._listen_after_barge()
+            if self._hotkey is not None and not self._hotkey.alive():
+                why = self._hotkey.error or "it stopped"
+                self.ptt_mode, self._hotkey = "off", None
+                print(f"(push to talk stopped working: {why}. Listening for the wake word instead.)")
+                return ""
+            time.sleep(0.02)
+        return self._listen_ptt()
+
     def _listen_whisper(self) -> str:
         """Wake word via Whisper: far more tolerant of accents than the tiny wake-word model."""
         self._start_ptt()
@@ -669,6 +839,8 @@ class Voice:
             audio = self.record(max_seconds=config.MAX_REQUEST_SECONDS, silence_seconds=config.PAUSE_SECONDS, first_word_timeout=10, min_threshold=0.006)
             if self.barged:                       # talked over the reply while this was waiting for it to finish
                 return self._listen_after_barge()
+            if self.ptt_waiting():                # the push-to-talk shortcut was pressed while we listened
+                return self._listen_ptt()
             if not len(audio):
                 self._hint_if_too_quiet()
                 continue
@@ -762,7 +934,7 @@ class Voice:
         """Mid-conversation: just talk, no wake word. Noise, echoes of its own voice and filler words
         are ignored without ending the conversation; only real silence for the whole window ends it."""
         told = False
-        while self.in_conversation() and not self._listen_paused.is_set():
+        while self.in_conversation() and not self._listen_paused.is_set() and not self.ptt_waiting():
             if self.barged:                      # talked over the reply while this was waiting for it to finish
                 return self._listen_after_barge()
             if not told:
@@ -774,6 +946,8 @@ class Voice:
             audio = self.record(first_word_timeout=max(1.0, min(left, 10.0)), min_threshold=0.006)
             if self.barged:
                 return self._listen_after_barge()
+            if self.ptt_waiting():
+                return self._listen_ptt()
             if not len(audio):
                 self._hint_if_too_quiet()
                 continue
@@ -796,12 +970,20 @@ class Voice:
             return ""
         if self.barged:
             return self._listen_after_barge()
+        if self.ptt_waiting():                   # holding the push-to-talk shortcut: just record while it's held
+            return self._listen_ptt()
+        if self.ptt_mode == "only":              # the mic stays closed until the shortcut is held
+            return self._wait_ptt()
         if config.WAKE_MODE == "whisper":
             return self._listen_whisper()
         text = self._listen_in_conversation()
         if text or self._listen_paused.is_set():
             return text
-        if not self.wait_for_wake():             # confirm() took the mic: hand it over, then start again
+        if self.ptt_waiting():
+            return self._listen_ptt()
+        if not self.wait_for_wake():             # confirm() took the mic, or the shortcut was pressed
+            if self.ptt_waiting():
+                return self._listen_ptt()
             self._wait_while_paused()
             return ""
         print("(heard wake word, listening...)")
@@ -1295,6 +1477,8 @@ class Voice:
                 pass
         if self._echo is not None:
             self._echo.close()
+        if self._hotkey is not None:
+            self._hotkey.stop()
 
     # Checked in this order on purpose: a refusal word anywhere in the reply wins, even if the
     # same reply also contains a word from _CONFIRM_YES ("no, don't do it" contains "do it";

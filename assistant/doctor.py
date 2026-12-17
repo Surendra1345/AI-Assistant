@@ -40,7 +40,8 @@ class Doctor:
         self.out(f"Jarvis doctor ({'quick' if self.quick else 'full'} check)\n")
         for check in (self.python, self.packages, self.settings, self.log_file, self.port, self.microphone,
                       self.whisper, self.groq, self.claude, self.ollama, self.voices, self.mac_permissions,
-                      self.whatsapp, self.phone_alerts, self.talk_over, self.auto_start):
+                      self.whatsapp, self.phone_alerts, self.talk_over, self.parakeet, self.push_to_talk,
+                      self.auto_start):
             try:
                 check()
             except Exception as e:                       # a check that breaks is itself a finding, never a crash
@@ -320,6 +321,33 @@ class Doctor:
                      "or use headphones, where a normal voice is enough")
             return
         self.add(OK, "Talking over Jarvis", f"echo cancelling helper ready ({path})")
+
+    def parakeet(self):
+        """STT_ENGINE=parakeet: can it run? (Otherwise Jarvis quietly uses Whisper, which is worth knowing.)"""
+        from . import parakeet
+        if config.STT_ENGINE != "parakeet":
+            return
+        why = parakeet.problem()
+        if why:
+            self.add(WARN, "Parakeet", f"STT_ENGINE=parakeet, but {why}", "until then Jarvis hears you with Whisper")
+        else:
+            self.add(OK, "Parakeet", f"downloaded ({parakeet.model_dir()})")
+
+    def push_to_talk(self):
+        """PUSH_TO_TALK=on/only: build the shortcut helper now, so a problem shows here rather than as a dead key."""
+        from . import hotkey
+        if config.PUSH_TO_TALK not in ("on", "only"):
+            return
+        try:
+            shown = hotkey.parse(config.PTT_KEY).display
+        except ValueError as e:
+            self.add(BAD, "Push to talk", str(e), "set PTT_KEY in .env, e.g. PTT_KEY=ctrl+space")
+            return
+        path, why = hotkey.build()
+        if path is None:
+            self.add(WARN, "Push to talk", why, "the wake word still works meanwhile")
+            return
+        self.add(OK, "Push to talk", f"hold {shown} (check it with: python -m assistant --ptt-test)")
 
     def auto_start(self):
         """A second Jarvis started by itself holds the microphone and answers too. Only looks; changes nothing."""
