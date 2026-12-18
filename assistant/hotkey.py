@@ -174,6 +174,9 @@ def build(force: bool = False) -> tuple:
                       "Install it once with: xcode-select --install")
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".building")
+    # Push to talk is on by default, so this runs at a normal start: say why it's pausing (it takes a little while,
+    # once, and again only after an update changes the helper).
+    print("Setting up push to talk (once; this takes a few seconds)...", flush=True)
     try:
         r = subprocess.run([swiftc, "-O", "-o", str(tmp), str(SOURCE)], capture_output=True, text=True, timeout=600)
     except Exception as e:
