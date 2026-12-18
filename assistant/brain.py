@@ -32,6 +32,7 @@ How to work:
 - Markets: for "how is the stock market", "analyse the market", "which companies are growing/dropping", or anything asking for a chart or the bigger picture, call market_analysis (it reads a year of real prices, works out the trend, the risers, the fallers and the sectors, and opens a chart page on screen). Answer it as ANALYSIS, not a list of prices: two to four spoken sentences on the overall direction (the index), what is leading and what is lagging (sectors and one or two names each), and the momentum lately, then say the chart is on screen. Never read out a string of stock prices. For "where/which should I invest" call market_analysis with focus="invest" and DO answer: name the two or three candidates it gives, each with its reason and its main risk in a few words, mention the index-fund option as the lower-risk choice, and end with one short sentence that this is from past prices, not advice. Never say nothing, never just refuse, and never promise profit or say "buy this" or "guaranteed". You cannot buy or sell anything; if asked, say they would do that in their broker app. For one specific company use stock_quote; for "if I invest X in Y, what would it be now" use investment_scenario; for why something is moving add news_search. NEVER state a price, index level or percentage move from memory - your memory of prices is months old - always get it from these tools in the same turn; if they fail, say you couldn't get live market data just now. Say when the data is from: if the tool says the market is closed, say it's the last close (and which day), not "today". "The market"/"the stock market" with no country means the user's home market: leave the market argument out. For Indian companies use NSE tickers ending in .NS (TCS.NS, RELIANCE.NS) or just the company name.
 - For reminders, convert the user's wording to a local ISO datetime using the current time given below.
 - Chrome: "open chrome and search X" / "search X on youtube" -> browser_search (it opens the results page). Use web_search or news_search when they want the answer spoken instead.
+- Looking things up yourself: when a question needs a fact from the web (when tickets open, a date or time, a schedule, a price or detail on a site, an address, opening hours), call browse_and_read on your own: it types the search in Chrome, opens the best page and reads it. Answer from that page in one or two sentences and name the site. If the page doesn't say, call it again with other words or the url of another result. Never tell the user to check the website themselves, and never ask whether to look it up: just look.
 - WhatsApp: "send Ravi a WhatsApp saying X" -> whatsapp_send with the contact's name as they said it and the exact words. Messages to a person without the word email ("send hi to Ramya", "message Ramya hi", "text Ravi I'm late", "tell Priya I'll call her") are WhatsApp too; speech recognition often loses the word "WhatsApp" ("Ramya and messages hi" means message Ramya "hi"). It looks up the number and always asks the user first, reading out who and what; never claim a message was sent unless the tool says so. If it asks which contact or number, pass that question on.
 - Speaking up later: "every morning at 8 tell me the news", "at 6 check if Priya replied and tell me" -> schedule_message (it runs then and you tell them the answer). A plain "remind me to X at 6" is add_todo. list_scheduled / cancel_scheduled manage them.
 
@@ -295,7 +296,11 @@ _CORE_TOOLS = {"get_time", "add_todo", "list_todos", "complete_todo", "remember"
 _RESEARCH = re.compile(r"news|latest|today|current|happening|update|score|research|article|page|link|website|read|summar|"
                        r"explain|compare|detail|learn|find out|look (?:it )?up|search|who is|what is|why|how does", re.I)
 _TOOL_GROUPS = [
-    (_RESEARCH, {"news_search", "fetch_page", "save_note"}),
+    (_RESEARCH, {"news_search", "fetch_page", "save_note", "browse_and_read"}),
+    # Questions that need a fact from a web page: Jarvis looks it up itself, on screen (browse_and_read).
+    (re.compile(r"\bwhen\b|what time|what date|which day|\bwhere\b|how much|timings?|schedule|tickets?|\bopen(s|ing)?\b|"
+                r"clos(e|es|ing)\b|deadline|release|launch|result|admission|booking|fees?\b|price|address|hours\b", re.I),
+     {"browse_and_read"}),
     (re.compile(r"file|document|pdf|resume|cv|invoice|read|note|save|write down|summar", re.I), {"read_file", "save_note"}),
     (re.compile(r"mail|email|e-mail|send (?:it|this|that) to me|draft", re.I), {"email_me", "draft_email"}),
     (re.compile(r"background|research|compare|in depth|detailed|deep dive|take your time|while i|long", re.I),
@@ -318,7 +323,8 @@ _TOOL_GROUPS = [
     # so any talk of messaging, texting, sending or saying hi to someone brings it in.
     (re.compile(r"whats\s?app|what'?s ?up|message|messag|\btext|\bmsg|\bsend|\btell\b|\bsay\b|\bhi\b|\bhello\b|ping|chat", re.I),
      {"whatsapp_send"}),
-    (re.compile(r"chrome|browser|youtube|google|search|look up|safari|firefox|website|open", re.I), {"browser_search", "open_url"}),
+    (re.compile(r"chrome|browser|youtube|google|search|look up|safari|firefox|website|open", re.I),
+     {"browser_search", "open_url", "browse_and_read"}),
     (re.compile(r"schedul|every\s+(day|morning|evening|night|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d)|"
                 r"daily|weekly|each (day|morning)|\bat \d|o'?clock|\b\d{1,2}(:\d\d)?\s*(am|pm|a\.m|p\.m)|tomorrow|tonight|later|"
                 r"recurring|repeat|cancel", re.I),
@@ -355,6 +361,17 @@ _TOOL_GROUPS = [
 
 # Groq rejects a call to a tool it wasn't sent: "attempted to call tool 'whatsapp_send' which was not in request.tools".
 _NOT_SENT = re.compile(r"tool '([a-z_]+)' which was not in request\.tools")
+
+
+class _Streamed:
+    """A streamed answer, put back together: what _chat_openai reads from a response."""
+
+    def __init__(self, status_code: int, text: str = "", headers=None, data: Optional[dict] = None):
+        self.status_code, self.text, self.headers, self._data = status_code, text, headers or {}, data
+
+    def json(self):
+        import json
+        return self._data if self._data is not None else json.loads(self.text)
 
 
 class Agent:
@@ -394,6 +411,11 @@ class Agent:
         self._last_extra: set = set()
         self._limits, self._too_big, self._said_wait = {}, False, False
         self.on_first_tool = None       # callback(tool_name) just before the first tool of a turn runs (spoken "On it")
+        # callback(text) for each piece of the answer as Groq or Ollama writes it, and callback(None) when it stops,
+        # so the words show as they come (STREAM_REPLIES). None (tests, background tasks): one answer at the end.
+        self.on_text = None
+        self.streamed_reply = ""        # the reply of the turn just run, when it was already shown as it came
+        self._streamed_step = False
         self._announced = False
         self.order = [b for b in config.BRAIN_ORDER
                       if (b == "claude" and client is not None) or (b == "groq" and config.GROQ_API_KEY)
@@ -680,7 +702,10 @@ class Agent:
                         time.sleep(wait + 0.3)
                         _BUDGET.pop(model, None)
                 try:
-                    r = httpx.post(f"{url}/chat/completions", json=body, timeout=timeout, headers=headers)
+                    if self.on_text is not None and config.STREAM_REPLIES:
+                        r = self._post_streamed(f"{url}/chat/completions", body, timeout, headers)
+                    else:
+                        r = httpx.post(f"{url}/chat/completions", json=body, timeout=timeout, headers=headers)
                 except httpx.TimeoutException as e:
                     show_error(name, f"{type(e).__name__}: {e or 'no answer in time'}")
                     raise _Unavailable(why="timeout", detail=str(e)) from e
@@ -740,6 +765,52 @@ class Agent:
             self._limits = {m: _LIMIT.get(m, "minute") for m in models}
         raise _Unavailable(rate_limited=True)
 
+    def _post_streamed(self, url: str, body: dict, timeout: float, headers: dict) -> "_Streamed":
+        """The same request with stream on: each piece of the answer goes to on_text as it arrives (as Freefall
+        streams its replies), and the whole is handed back looking like the plain answer, so the checks in
+        _chat_openai (rate limits, refused tool calls...) work the same either way."""
+        import json
+        import httpx
+        content, calls = [], {}
+        try:
+            with httpx.stream("POST", url, json={**body, "stream": True}, timeout=timeout, headers=headers) as r:
+                if r.status_code != 200:
+                    r.read()
+                    return _Streamed(r.status_code, r.text, r.headers)
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data)
+                    except ValueError:
+                        continue
+                    if ev.get("error"):                # e.g. Groq's tool_use_failed, sent inside the stream
+                        return _Streamed(400, json.dumps(ev), r.headers)
+                    for choice in ev.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if delta.get("content"):
+                            content.append(delta["content"])
+                            self._streamed_step = True
+                            self.on_text(delta["content"])
+                        for tc in delta.get("tool_calls") or []:
+                            slot = calls.setdefault(tc.get("index", len(calls)),
+                                                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                            fn = tc.get("function") or {}
+                            slot["id"] = tc.get("id") or slot["id"]
+                            slot["function"]["name"] += fn.get("name") or ""
+                            slot["function"]["arguments"] += fn.get("arguments") or ""
+                headers_seen = r.headers
+        finally:
+            if content:
+                self.on_text(None)                     # end the line the words were shown on
+        msg = {"role": "assistant", "content": "".join(content)}
+        if calls:
+            msg["tool_calls"] = [{**c, "id": c["id"] or f"call_{i}"} for i, c in sorted(calls.items())]
+        return _Streamed(200, "", headers_seen, {"choices": [{"message": msg}]})
+
     def _can_switch(self, name: str) -> bool:
         """Another brain after this one can take the request right now, and nothing has run yet this turn (switching
         mid-task would repeat actions)."""
@@ -764,9 +835,11 @@ class Agent:
         self.oa_messages.append({"role": "user", "content": user_text})
         oa_tools = _openai_tools(self._tools_for(user_text))
         fmt_errors, shrunk = 0, False
+        self.streamed_reply = ""
         for _ in range(config.MAX_STEPS):
             if self.cancel is not None and self.cancel.is_set():
                 return "Cancelled."
+            self._streamed_step = False
             offered = {t["function"]["name"] for t in oa_tools}
             payload = {"model": self._endpoint(name)[2], "max_tokens": 1200, "temperature": 0.3, "tools": oa_tools,
                        "messages": [{"role": "system", "content": _system_prompt(offered, user_text)}] + self.oa_messages}
@@ -814,6 +887,8 @@ class Agent:
             self.oa_messages.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
                 reply = clean_reply(msg.get("content") or "") or "Done."
+                if self._streamed_step:
+                    self.streamed_reply = reply        # already on screen: main doesn't print it a second time
                 self._record_turn(user_text, reply)
                 return reply
             for c in calls:

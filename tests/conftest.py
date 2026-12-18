@@ -12,3 +12,12 @@ def _fresh_follow_on():
     clean()
     yield
     clean()
+
+
+@pytest.fixture(autouse=True)
+def _no_pointer(monkeypatch):
+    """Tests that pretend to be on a Mac shouldn't try to build or draw Jarvis's on-screen pointer."""
+    from assistant import config, pointer
+    monkeypatch.setattr(config, "SHOW_POINTER", False)
+    pointer._state.update(proc=None, starting=False, failed="", at=None)
+    yield

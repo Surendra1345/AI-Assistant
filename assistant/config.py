@@ -168,6 +168,11 @@ USER_NAME = os.environ.get("USER_NAME", "").strip() or _mac_first_name()
 SHOW_STEPS = os.environ.get("SHOW_STEPS", "1") == "1"
 TYPE_SEARCHES = os.environ.get("TYPE_SEARCHES", "1") == "1"
 TYPE_DELAY = float(os.environ.get("TYPE_DELAY", "0.04"))
+# Freefall-style on-screen pointer: Jarvis's own pointer glides to where it acts (the address bar it types into, the
+# page it reads) with a label for each step. Drawn on a click-through layer; your own mouse never moves. 0 = off.
+SHOW_POINTER = os.environ.get("SHOW_POINTER", "1") == "1"
+# Print the AI's answer word by word as it arrives (Groq and Ollama), instead of all at once at the end. 0 = off.
+STREAM_REPLIES = os.environ.get("STREAM_REPLIES", "1") == "1"
 ACK_SPOKEN = os.environ.get("ACK_SPOKEN", "1") == "1"  # say a short "On it" before slow work (searching, markets, code)
 
 # How long you can talk. A request ends after PAUSE_SECONDS of silence or MAX_REQUEST_SECONDS in total.

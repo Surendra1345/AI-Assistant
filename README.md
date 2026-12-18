@@ -181,6 +181,8 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `USER_NAME` | your Mac account's first name | Your name; it wins over a misheard name the AI remembered |
 | `SHOW_STEPS` | `1` | Print each step as it starts ("→ searching Google for ...") |
 | `TYPE_SEARCHES` | `1` | Type Google searches into Chrome letter by letter, like Freefall (needs Accessibility; `0` opens the results page directly) |
+| `SHOW_POINTER` | `1` | Jarvis's own pointer glides to where it acts (the address bar, the page it reads), with a label for each step, like Freefall. Your mouse never moves |
+| `STREAM_REPLIES` | `1` | Print the answer word by word as it arrives (Groq and Ollama) instead of all at once |
 | `REMOTE_ACCESS` | `0` | Reach the assistant from your phone over Wi-Fi at `/chat` - see "Using it from your phone" above |
 | `REMOTE_ACCESS_TOKEN` | empty | Token phone requests must send; blank = a random one is generated and printed each run |
 | `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |

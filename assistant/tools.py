@@ -105,19 +105,27 @@ _STEP_WORDS = {
     "web_search": lambda a: f"looking up \"{a.get('query', '')}\" on the web",
     "news_search": lambda a: f"looking up the news on \"{a.get('query', '')}\"",
     "type_text": lambda a: "typing into the app in front",
+    "browse_and_read": lambda a: f"looking up \"{a.get('query', '')}\" in the browser and reading the best page",
+    "fetch_page": lambda a: f"reading {a.get('url', '')}",
 }
 
 
-def show_step(name: str, args: dict):
-    """Print what Jarvis is doing as it starts it ("→ searching Google for ..."), so the work shows step by step
-    in the terminal, as Freefall shows each step, rather than only the answer at the end. SHOW_STEPS=0 turns it off."""
-    if not config.SHOW_STEPS:
+def show_step(name: str, args: dict, on_screen: bool = True):
+    """Show what Jarvis is doing as it starts it ("→ searching Google for ..."), so the work shows step by step,
+    as Freefall shows each step, rather than only the answer at the end: printed in the terminal (SHOW_STEPS=0
+    turns that off) and on the label of Jarvis's on-screen pointer (SHOW_POINTER=0 turns that off)."""
+    if not config.SHOW_STEPS and not (on_screen and config.SHOW_POINTER):
         return
     try:
         words = _STEP_WORDS[name](args or {}) if name in _STEP_WORDS else name.replace("_", " ")
     except Exception:
         words = name.replace("_", " ")
-    print(f"  → {' '.join(str(words).split())[:160]}", flush=True)
+    words = " ".join(str(words).split())[:160]
+    if config.SHOW_STEPS:
+        print(f"  → {words}", flush=True)
+    if on_screen:
+        from . import pointer
+        pointer.say(words[:1].upper() + words[1:])
 
 
 def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
@@ -135,7 +143,7 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
             ok = SERVICES.approvals.request(name, description, task_id) if SERVICES.approvals else False
             if not ok:
                 return "The user did not approve this action. Do not retry it; tell them what you were going to do."
-        show_step(name, args)
+        show_step(name, args, on_screen=task_id is None)   # background tasks don't take over the pointer
         out = spec["fn"](**{k: v for k, v in args.items() if v is not None})  # models sometimes send null for skipped options
         out = out if isinstance(out, str) else json.dumps(out, default=str)
         result = guard.redact(out)
@@ -347,6 +355,10 @@ def open_app(name: str) -> str:
     r = subprocess.run(["open", "-a", name], capture_output=True, text=True, timeout=15)
     if r.returncode != 0:
         raise RuntimeError(f"I couldn't find an app called {name}.")
+    from . import pointer
+    if pointer.running():
+        time.sleep(0.6)                                    # its window takes a moment to appear
+        pointer.point_at(name, f"Opened {name}", settle=0)
     return f"Opened {name}."
 
 

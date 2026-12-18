@@ -73,6 +73,23 @@ ACKS = {"web_search": "Searching now.", "news_search": "Checking the latest news
         "_rate_wait": "One moment, Groq's free plan wants me to slow down."}
 
 
+def show_as_it_comes():
+    """on_text for the agent: prints "Assistant: " and then each piece of the answer as it arrives, on one line."""
+    state = {"open": False}
+
+    def on_text(piece):
+        if piece is None:
+            if state["open"]:
+                print("", flush=True)
+                state["open"] = False
+            return
+        if not state["open"]:
+            print("Assistant: ", end="", flush=True)
+            state["open"] = True
+        print(piece, end="", flush=True)
+    return on_text
+
+
 def make_ack(voice):
     def ack(tool_name: str):
         phrase = ACKS.get(tool_name)
@@ -256,6 +273,9 @@ def main():
     approvals.interactive_confirm = voice.confirm if voice else text_confirm
     jarvis = Jarvis(agent, approvals)          # the central brain: every request below goes through it
     agent.on_first_tool = make_ack(voice)
+    agent.on_text = show_as_it_comes()          # the answer appears word by word as the AI writes it
+    from . import pointer
+    pointer.warm()                              # Jarvis's on-screen pointer (built the first time, in the background)
 
     if voice and config.TTS_ENGINE == "elevenlabs":
         print("Voice: ElevenLabs (Vikram)." if config.ELEVENLABS_API_KEY
@@ -314,6 +334,7 @@ def main():
                 if voice:
                     print(f"You: {text}")
                 source = "phone" if respond is not None else ("voice" if voice else "text")
+                agent.streamed_reply = ""
                 result = jarvis.handle(Request(text, source, conf, respond))
                 if result.quit:
                     lifecycle.set_reason(f"you said {text!r}")
@@ -331,13 +352,14 @@ def main():
                     if respond is not None:
                         respond("Okay.")               # the phone is waiting on an answer; never leave it hanging
                     continue
+                shown = bool(reply) and reply == getattr(agent, "streamed_reply", "")   # already on screen as it came
                 if respond is not None:
                     respond(reply)                     # phone request: send the HTTP reply back, don't also speak locally
                 elif voice:
-                    voice.speak(reply)
+                    voice.speak(reply, shown=True) if shown else voice.speak(reply)
                     if result.end_conversation:        # conversation over: back to waiting for the wake word
                         voice.last_active, voice.follow_until = 0.0, 0.0
-                else:
+                elif not shown:
                     print(f"Assistant: {reply}")
             except (KeyboardInterrupt, EOFError):
                 raise
