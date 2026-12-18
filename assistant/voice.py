@@ -113,7 +113,7 @@ class Voice:
         self._ptt_pressed_at = 0.0          # when it was last pressed (a quick press still counts once)
         self._ptt_used_at = 0.0             # when a press was last turned into a recording
         self._hotkey = None
-        self.ptt_display = config.PTT_KEY
+        self.ptt_display = config.PTT_KEY or "Control+Space"
         from collections import deque
         self._recent = deque(maxlen=8)      # (time, float32 block) the mic heard last: the start of a push-to-talk request
         # Which model writes down what you said: "whisper" or "parakeet" (falls back to whisper if Parakeet can't run).
@@ -703,7 +703,12 @@ class Voice:
             return ""
         from . import hotkey
         make = hotkey_factory or hotkey.Hotkey
-        hk = make(config.PTT_KEY, self._ptt_down, self._ptt_up)
+        try:
+            chosen = hotkey.combo()
+        except ValueError as e:
+            self.ptt_mode = "off"
+            return f"Push to talk isn't working: {e}. The wake word still works."
+        hk = make(chosen, self._ptt_down, self._ptt_up)
         why = hk.start()
         if why:
             was, self.ptt_mode = self.ptt_mode, "off"
@@ -711,7 +716,7 @@ class Voice:
             return (f"Push to talk isn't working: {why}. "
                     + ("Listening for the wake word instead." if was == "only" else "The wake word still works."))
         self._hotkey = hk
-        self.ptt_display = hk.shortcut.display if hk.shortcut else config.PTT_KEY
+        self.ptt_display = hk.shortcut.display if hk.shortcut else chosen
         if self.ptt_mode == "only":
             return (f"Push to talk: hold {self.ptt_display} while you talk and let go when you're done. "
                     f"The microphone is off the rest of the time.")
@@ -721,6 +726,7 @@ class Voice:
     def _ptt_down(self):
         self._ptt_pressed_at = time.time()
         self.ptt_held.set()
+        print("  ● listening, let go when you're done", flush=True)   # shows the press landed, as Freefall does
         if self.speaking:
             self.stop_requested = True          # pressing it while Jarvis talks stops it and listens to you
         if self.visualizer is not None:
