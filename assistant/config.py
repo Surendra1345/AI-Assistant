@@ -1,5 +1,7 @@
 """Settings. Override any of these in a .env file in the project folder or as environment variables."""
 import os
+import re
+import sys
 from pathlib import Path
 
 
@@ -142,13 +144,37 @@ WHATSAPP_SEND_DELAY = float(os.environ.get("WHATSAPP_SEND_DELAY", "2.5"))  # sec
 # Personality ("Jarvis mode")
 ASSISTANT_NAME = os.environ.get("ASSISTANT_NAME", "Jarvis")
 USER_TITLE = os.environ.get("USER_TITLE", "")        # how it addresses you, e.g. "sir" or your first name; empty = rarely uses one
+
+
+def _mac_first_name() -> str:
+    """The first name on this Mac's user account ("Surendra" for "Surendra Reddy"), or "" when there isn't one."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import pwd
+        full = (pwd.getpwuid(os.getuid()).pw_gecos or "").split(",")[0].strip()
+    except Exception:
+        return ""
+    first = full.split()[0] if full else ""
+    return first if re.fullmatch(r"[A-Za-z][A-Za-z'-]{1,30}", first) else ""
+
+
+# Your name. It outranks a name the AI remembered from speech (it once remembered "Turam" for "Surendra" and greeted you
+# with it). Default: the first name on your Mac's user account.
+USER_NAME = os.environ.get("USER_NAME", "").strip() or _mac_first_name()
+# Show the work as it happens, as Freefall does: each step Jarvis takes is printed as it starts, and a Google search
+# is typed into Chrome's address bar letter by letter (needs Accessibility; TYPE_SEARCHES=0 opens the results page
+# straight away instead). TYPE_DELAY: seconds between letters.
+SHOW_STEPS = os.environ.get("SHOW_STEPS", "1") == "1"
+TYPE_SEARCHES = os.environ.get("TYPE_SEARCHES", "1") == "1"
+TYPE_DELAY = float(os.environ.get("TYPE_DELAY", "0.04"))
 ACK_SPOKEN = os.environ.get("ACK_SPOKEN", "1") == "1"  # say a short "On it" before slow work (searching, markets, code)
 
 # How long you can talk. A request ends after PAUSE_SECONDS of silence or MAX_REQUEST_SECONDS in total.
 MAX_REQUEST_SECONDS = float(os.environ.get("MAX_REQUEST_SECONDS", "30"))
 PAUSE_SECONDS = float(os.environ.get("PAUSE_SECONDS", "1.3"))    # raise to 2+ if it still cuts you off mid-thought
 
-SHOW_VISUALIZER = os.environ.get("SHOW_VISUALIZER", "1") == "1"  # crystal-ring page (HTML/CSS/JS) that pulses with voice
+SHOW_VISUALIZER = os.environ.get("SHOW_VISUALIZER", "0") == "1"  # crystal-ring browser page that pulses with voice (off by default: SHOW_VISUALIZER=1 opens it)
 VISUALIZER_PORT = int(os.environ.get("VISUALIZER_PORT", "8765"))
 # Starting Jarvis again stops an older copy of it that is still running (it would hold the mic, the
 # visualizer port and answer you twice). 0 = leave it alone.

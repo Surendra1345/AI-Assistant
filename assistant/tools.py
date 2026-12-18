@@ -97,6 +97,29 @@ def schemas(background: bool = False) -> list[dict]:
     return [t["schema"] for n, t in TOOLS.items() if not (background and n in FOREGROUND_ONLY)]
 
 
+_STEP_WORDS = {
+    "browser_search": lambda a: f"searching {str(a.get('site') or 'google').title()} for \"{a.get('query', '')}\"",
+    "open_app": lambda a: f"opening {a.get('name', '')}",
+    "open_url": lambda a: f"opening {a.get('url', '')}",
+    "whatsapp_send": lambda a: f"sending the WhatsApp message to {a.get('contact', '')}",
+    "web_search": lambda a: f"looking up \"{a.get('query', '')}\" on the web",
+    "news_search": lambda a: f"looking up the news on \"{a.get('query', '')}\"",
+    "type_text": lambda a: "typing into the app in front",
+}
+
+
+def show_step(name: str, args: dict):
+    """Print what Jarvis is doing as it starts it ("→ searching Google for ..."), so the work shows step by step
+    in the terminal, as Freefall shows each step, rather than only the answer at the end. SHOW_STEPS=0 turns it off."""
+    if not config.SHOW_STEPS:
+        return
+    try:
+        words = _STEP_WORDS[name](args or {}) if name in _STEP_WORDS else name.replace("_", " ")
+    except Exception:
+        words = name.replace("_", " ")
+    print(f"  → {' '.join(str(words).split())[:160]}", flush=True)
+
+
 def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
     spec = TOOLS.get(name)
     if not spec:
@@ -112,6 +135,7 @@ def execute_tool(name: str, args: dict, task_id: Optional[int] = None) -> str:
             ok = SERVICES.approvals.request(name, description, task_id) if SERVICES.approvals else False
             if not ok:
                 return "The user did not approve this action. Do not retry it; tell them what you were going to do."
+        show_step(name, args)
         out = spec["fn"](**{k: v for k, v in args.items() if v is not None})  # models sometimes send null for skipped options
         out = out if isinstance(out, str) else json.dumps(out, default=str)
         result = guard.redact(out)

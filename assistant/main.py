@@ -1,6 +1,7 @@
 """Entry point.  python -m assistant          (voice)
                 python -m assistant --text   (type instead of talk; good for testing)"""
 import argparse
+import re
 import signal
 import sys
 import threading
@@ -104,6 +105,24 @@ def _self_diagnosis() -> str:
     return f" By the way, I ran into {n} error{'s' if n != 1 else ''} while running - most recently: {errors[-1][:160]}."
 
 
+def misheard_name() -> str:
+    """A remembered "my name is ..." that isn't USER_NAME: speech recognition once saved "Turam" for "Surendra" and the AI
+    greeted him with it. Returns a line saying which memory it is and how to remove it, or ""."""
+    if not config.USER_NAME:
+        return ""
+    try:
+        rows = store.query("SELECT id, fact FROM memories ORDER BY id")
+    except Exception:
+        return ""
+    for r in rows:
+        m = re.search(r"\b(?:name\s+is|called|call\s+(?:me|him|them|the\s+user))\s+([A-Z][\w'-]+)", r["fact"])
+        if m and "user" in r["fact"].lower() + " user" and m.group(1).lower() != config.USER_NAME.lower() and \
+                re.search(r"\b(?:my|user'?s?|the user|their|his|her)\b", r["fact"], re.I):
+            return (f"(I have memory #{r['id']} saying \"{r['fact'][:80]}\", but your name is {config.USER_NAME}. "
+                    f"I'll call you {config.USER_NAME}; say \"forget memory {r['id']}\" to remove it.)")
+    return ""
+
+
 def greet(voice=None):
     """Proactive: once per day (and whenever something finished while away), say what needs attention."""
     today = datetime.now().strftime("%Y-%m-%d")
@@ -117,7 +136,8 @@ def greet(voice=None):
     store.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_greet', ?)", (today,))
     hour = datetime.now().hour
     hello = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
-    who = f", {config.USER_TITLE}" if config.USER_TITLE else ""
+    name = config.USER_TITLE or config.USER_NAME
+    who = f", {name}" if name else ""
     msg = f"{hello}{who}. " + (brief + "." if brief else "Nothing urgent on the schedule.") + diagnosis
     voice.speak(msg) if voice else print(f"Assistant: {msg}")
 
@@ -253,6 +273,8 @@ def main():
             hold = (f" Hold {voice.ptt_display} to talk any time." if getattr(voice, "ptt_mode", "off") == "on" else "")
             print(f"Headphones detected: keep chatting without the wake word.{hold} {talk_over} Say 'shut down' to quit.")
     print("Ready. Say or type 'quit' to exit.")
+    if note := misheard_name():
+        print(note)
     greet(voice)
     failures = 0
 

@@ -175,6 +175,7 @@ class Jarvis:
                 fast = router.route(clean)
                 if fast is not None:
                     log.info("route=fast source=%s", req.source)
+                    self._remember_fast(clean, fast)
                     return Reply(fast, "fast")
                 if req.source in LOCAL and (vague := self._one_word(clean)):
                     return Reply(vague, "clarify")
@@ -182,6 +183,19 @@ class Jarvis:
                 return Reply(self.agent.run(heard_as(req.text), req.confidence), "agent")
             finally:
                 self.approvals.interactive_confirm = previous
+
+    def _remember_fast(self, said: str, reply: str):
+        """Put a quick command and its answer in the AI brain's conversation too. Quick commands skip the brain, so it
+        used to know nothing about them: after "search Chrome for the TTD March release", "what time does it come
+        out?" had no topic, and "yes, send it" after a WhatsApp question had no "it". Freefall gives its planner the
+        last few tasks and how they ended for the same reason."""
+        record = getattr(self.agent, "_record_turn", None)
+        if not callable(record) or not reply:
+            return
+        try:
+            record(said, reply)
+        except Exception as e:
+            log.info("couldn't add a quick command to the conversation: %s", e)
 
     # ------------------------------------------------------------ not sure what was said
 
