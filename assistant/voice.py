@@ -1390,9 +1390,10 @@ class Voice:
         t = re.sub(r"[*#`_>\[\]]", "", t)
         return re.sub(r"[ \t]{2,}", " ", t).strip()
 
-    def speak(self, text: str, barge: bool = True, settle: bool = True):
+    def speak(self, text: str, barge: bool = True, settle: bool = True, shown: bool = False):
         clean = self.tts_clean(text)
-        print(f"Assistant: {text}")
+        if not shown:                                   # shown: already printed word by word as the AI wrote it
+            print(f"Assistant: {text}")
         self._last_prompt = None                        # after a reply, say again how to talk to it
         self._start_ptt()
         if self.visualizer is not None:
