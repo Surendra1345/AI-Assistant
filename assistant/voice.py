@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from . import config, guard, macos, store
+from .micdiag import speech_level
 
 
 log = logging.getLogger("voice")
@@ -83,6 +84,10 @@ class Voice:
         self.stop_requested = False  # Enter pressed while talking: stop at once
         self.ptt_until = 0.0     # pressing Enter = 'I'm talking to you now': no wake word needed for a few seconds
         self._ptt_thread = None
+        # While confirm() asks for a yes/no, a line typed in the terminal ("y", "yes", "n") is the answer, as in
+        # Freefall's [y/N] prompt. Only lines typed after the question count.
+        self._typed_wanted = threading.Event()
+        self._typed_answer = None
         self.last_spoken = ""    # what we last said out loud (to recognise our own voice coming back through the mic)
         self.spoke_end = 0.0
         self.speaking_text = ""  # what we are saying right now (to recognise our own voice in the mic)
@@ -326,6 +331,9 @@ class Voice:
                     if interruptible and (self._listen_paused.is_set() or self.speaking or self.ptt_waiting()):
                         # confirm() needs the mic, or we've started talking (its barge-in listener needs it)
                         return np.zeros(0, dtype="float32")
+                    if not interruptible and (self.ptt_waiting() or getattr(self, "_typed_answer", None) is not None):
+                        # a yes/no is being given with the push-to-talk shortcut or typed: listen_now() takes it
+                        return np.zeros(0, dtype="float32")
                     preroll.append(data)
                     if n == 1:                           # the first block after opening the mic can carry a click
                         continue
@@ -357,7 +365,7 @@ class Voice:
                 if quiet >= silence_seconds or time.time() - t_start > max_seconds:
                     break
         self.last_threshold, self.last_miss = threshold, 0.0
-        self.last_level = float(np.median(levels_spoken)) if levels_spoken else 0.0
+        self.last_level = speech_level(np.concatenate(chunks))
         return np.concatenate(chunks)
 
     @staticmethod
@@ -686,9 +694,14 @@ class Voice:
             log = logging.getLogger("voice")
             while True:
                 try:
-                    sys.stdin.readline()
+                    line = sys.stdin.readline()
                 except Exception:
                     return
+                if self._typed_wanted.is_set():
+                    # an approval is waiting: what was typed is the answer (an empty line is no answer)
+                    if line.strip():
+                        self._typed_answer = line.strip()
+                    continue
                 self.ptt_until = time.time() + 12
                 if self.speaking:
                     self.stop_requested = True               # Enter while it talks = stop talking
@@ -737,7 +750,7 @@ class Voice:
 
     def ptt_waiting(self) -> bool:
         """True while the shortcut is held, or after a press that hasn't been listened to yet."""
-        return self.ptt_mode != "off" and (self.ptt_held.is_set() or self._ptt_pressed_at > self._ptt_used_at)
+        return getattr(self, "ptt_mode", "off") != "off" and (self.ptt_held.is_set() or self._ptt_pressed_at > self._ptt_used_at)
 
     def _remember(self, block, now: float):
         """Keep the last half second the mic heard (while it's open anyway), so a push-to-talk request keeps the start
@@ -779,12 +792,14 @@ class Voice:
                     break
         if levels:
             self.last_noise = float(np.percentile(levels, 20))
-            self.last_level = float(np.median(levels))
+        audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")
+        self.last_level = speech_level(audio)
         self.last_threshold, self.last_miss = 0.0, 0.0
-        return np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")
+        return audio
 
-    def _listen_ptt(self) -> str:
-        """Record while the shortcut is held, then write down what was said. No wake word needed."""
+    def _listen_ptt(self, prompt: str = None) -> str:
+        """Record while the shortcut is held, then write down what was said. No wake word needed.
+        prompt: words to expect (the yes/no answers while an approval is asked)."""
         self._ptt_used_at = time.time()
         if self.visualizer is not None:
             self.visualizer.set_mode("listening")
@@ -794,13 +809,14 @@ class Voice:
         if len(audio) < int(0.6 * 16000):            # held for less than about a third of a second
             print(f"(that was too short to hear anything: hold {self.ptt_display} for as long as you're talking)")
             return ""
-        text, conf = self.transcribe(audio, prompt=hints_prompt())
+        text, conf = self.transcribe(audio, prompt=prompt or hints_prompt())
         self.last_conf = conf
         if not text:
             self._noise_at = 0.0
             self._no_words(audio)
             return ""
-        self.note_faint()
+        # No faint-voice tip here: push to talk has no loudness bar and turns quiet recordings up, so a soft voice that
+        # was written down is fine. The tip is for the wake word, where a faint voice can miss the bar.
         rest = self.after_wake(text)             # "hey jarvis, what's the time" while holding it: drop the wake word
         self.last_active = time.time()
         return rest if rest else text
@@ -1015,10 +1031,37 @@ class Voice:
             self._report_nothing(audio)
         return text
 
-    def listen_now(self) -> str:
-        """Record immediately, no wake word (used for yes/no approvals)."""
-        return self.transcribe(self.record(max_seconds=8, first_word_timeout=8, interruptible=False),
-                               prompt="Yes, go ahead. No, don't. Okay, send it.")[0]
+    YES_NO_PROMPT = "Yes, go ahead. No, don't. Okay, send it."
+    _typed_answer = None
+
+    def listen_now(self, wait: float = 8) -> str:
+        """An answer to a yes/no question, however it comes: said out loud, said while holding the push-to-talk
+        shortcut, or typed in the terminal ("y" / "n"). It used to listen by loudness only, so an answer given with
+        the shortcut was heard as nothing and then ran as a brand-new request."""
+        deadline = time.time() + wait
+        while True:
+            typed = self._take_typed()
+            if typed is not None:
+                return typed
+            if self.ptt_waiting():
+                return self._listen_ptt(prompt=self.YES_NO_PROMPT)
+            left = deadline - time.time()
+            if left <= 0:
+                return ""
+            if self.ptt_mode == "only":            # the mic stays off until the shortcut is held
+                time.sleep(0.02)
+                continue
+            audio = self.record(max_seconds=8, first_word_timeout=left, interruptible=False)
+            if len(audio):
+                return self.transcribe(audio, prompt=self.YES_NO_PROMPT)[0]
+            if getattr(self, "_typed_answer", None) is None and not self.ptt_waiting():
+                return ""                          # nobody answered in time
+
+    def _take_typed(self):
+        answer, self._typed_answer = getattr(self, "_typed_answer", None), None
+        if answer is not None:
+            answer = {"y": "yes", "n": "no"}.get(answer.strip().lower(), answer)    # Freefall's [y/N]
+        return answer
 
     # ---- speaking
     def _piper_voice(self):
@@ -1533,7 +1576,21 @@ class Voice:
         # Always shown on screen in full (who it goes to and the exact words), even when it's also read out;
         # long text (code, an email body) is shown rather than read out.
         print(f"\n  APPROVAL NEEDED:\n  {description}\n")
+        mode = getattr(self, "ptt_mode", "off")
+        how = "say yes or no"
+        if mode != "off":
+            how = f"hold {self.ptt_display} and say yes or no" if mode == "only" else \
+                  f"say yes or no (or hold {self.ptt_display} and say it)"
+        if getattr(self, "_ptt_thread", None) is not None:
+            how += ", or type y or n and press Enter"
+        print(f"  ({how})")
         self._listen_paused.set()        # make the wake-word listener (phone mode) hand over the mic
+        self._typed_answer = None        # only what's typed after the question counts
+        if getattr(self, "_typed_wanted", None) is None:
+            self._typed_wanted = threading.Event()
+        self._typed_wanted.set()
+        if mode != "off":                # a press from before the question isn't the answer
+            self._ptt_used_at = max(self._ptt_used_at, self._ptt_pressed_at)
         try:
             # Asked the very same thing a moment ago ("send it" after a no): don't read the whole thing out again.
             again = self._last_confirm[0] == description and time.time() - self._last_confirm[1] < 180
@@ -1555,4 +1612,7 @@ class Voice:
             self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
             return False
         finally:
+            if getattr(self, "_typed_wanted", None) is not None:
+                self._typed_wanted.clear()
+            self._typed_answer = None
             self._listen_paused.clear()

@@ -75,10 +75,17 @@ _WHATSAPP = [
 ]
 
 
+DECLINED_SPOKEN = "Okay, I didn't do it."
+
+
 def route(text: str) -> Optional[str]:
     r = _route(text)
     if isinstance(r, str) and r.startswith("ERROR:"):
         return spoken_error(r)
+    if isinstance(r, str) and r.startswith("The user did not approve"):
+        # That sentence is a note for the AI brain ("don't retry it"); said out loud it sounded like Jarvis talking
+        # about someone else. The yes/no question already said why nothing happened.
+        return DECLINED_SPOKEN
     return r
 
 
@@ -124,16 +131,41 @@ _FOLLOW_SEARCH = re.compile(r"^\W*(?:(?:and|now|then|ok|okay)\W+)*(?:please\s+)?
 _VAGUE = re.compile(r"^(?:it|this|that|them|those|this one|that one|the same|what you (?:said|found)|that thing)$", re.I)
 
 
+# Words people say around a search that aren't part of it: "search that when was ...", "search, um, the TTD dates".
+_LEAD_FILLER = re.compile(r"^(?:(?:that|about|regarding|so|the\s+thing|um+|uh+|er+|okay|ok|please|just)\b[\s,]*)+",
+                          re.I)
+_FILLER = re.compile(r"\b(?:um+|uh+|er+|you\s+know|i\s+mean|basically|actually)\b[\s,]*", re.I)
+_TAIL_FILLER = re.compile(r"(?:[\s,]+(?:please|for\s+me|now|okay|ok|right\s+now|quickly))+$", re.I)
+# Talk rather than a search: a second sentence, or the speaker's own opinion ("I don't agree with that").
+_NOT_A_QUERY = re.compile(r"[.!?;]\s+\S|\b(?:i\s+(?:don'?t|do\s+not|think|agree|disagree|feel|guess|want|need|was|am)|"
+                          r"i'?m|you\s+(?:said|told))\b", re.I)
+MAX_QUERY_WORDS = 12
+
+
+def tidy_query(q: str) -> Optional[str]:
+    """What to type into the search box, from what was said: filler words around it dropped. None when what was said
+    isn't a clean search ("that TTD. I don't agree with that much when the date and time"): the AI brain then works
+    out the search from the conversation instead of typing the whole sentence into Google."""
+    q = " ".join((q or "").split()).strip(" ,.")
+    q = _LEAD_FILLER.sub("", q)
+    q = _FILLER.sub("", q)
+    q = _TAIL_FILLER.sub("", q).strip(" ,.?!")
+    if not q or _VAGUE.match(q) or _NOT_A_QUERY.search(q) or len(q.split()) > MAX_QUERY_WORDS:
+        return None
+    return q
+
+
 def _browser_search(text: str):
     for pat in _BROWSER_SEARCH:
         if m := pat.match(text):
-            if _VAGUE.match(m.group("q").strip()):
-                return None        # "search for this one": the brain knows what "this" is from the conversation
+            q = tidy_query(m.group("q"))
+            if q is None:
+                return None        # "search for this one", or a muddled sentence: the brain knows the topic
             site = (m.groupdict().get("site") or "google").lower()
-            return m.group("q").strip(), site, _browser_app(m.groupdict().get("browser"))
+            return q, site, _browser_app(m.groupdict().get("browser"))
     app = recently_opened()
-    if app and _is_browser(app) and (m := _FOLLOW_SEARCH.match(text)) and not _VAGUE.match(m.group("q").strip()):
-        return m.group("q").strip(), "google", app
+    if app and _is_browser(app) and (m := _FOLLOW_SEARCH.match(text)) and (q := tidy_query(m.group("q"))):
+        return q, "google", app
     return None
 
 

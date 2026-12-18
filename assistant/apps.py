@@ -46,12 +46,75 @@ def browser_search(query: str, site: str = "google", browser: Optional[str] = No
         raise NeedsInfo("What should I search for?")
     url = search_url(query, site)
     app = browser or config.BROWSER_APP
+    if (site or "google") == "google" and type_in_browser(app, query.strip()):
+        return f"Searching for {query.strip()} in {app}."
     r = subprocess.run(["open", "-a", app, url], capture_output=True, text=True, timeout=15)
     if r.returncode != 0:     # Chrome not installed: fall back to the default browser rather than failing
         subprocess.run(["open", url], check=True, capture_output=True, timeout=15)
         app = "your default browser"
     where = "" if (site or "google") == "google" else f" on {site.title()}"
     return f"Searching{where} for {query.strip()} in {app}."
+
+
+# Typing a search the way a person does, as Freefall does: the browser comes to the front, a new tab opens, and the
+# words go into its address bar one letter at a time while the terminal shows them, then Return. Before every letter
+# it checks the browser is still the app in front, so if you click somewhere else the typing stops instead of landing
+# in another app (the results page is then opened directly).
+_FRONT_THEN = """on run argv
+  set want to item 1 of argv
+  set what to item 2 of argv
+  tell application "System Events"
+    set front to name of first process whose frontmost is true
+    if front is not want then return "moved:" & front
+    if what is "newtab" then
+      keystroke "t" using command down
+    else if what is "return" then
+      key code 36
+    else
+      keystroke what
+    end if
+  end tell
+  return "ok"
+end run"""
+
+_PROCESS_NAMES = {"Google Chrome": "Google Chrome", "Brave Browser": "Brave Browser", "Microsoft Edge": "Microsoft Edge",
+                  "Safari": "Safari", "Firefox": "firefox", "Arc": "Arc"}
+
+
+def type_in_browser(app: str, query: str) -> bool:
+    """Bring the browser forward and type the search into a new tab's address bar, letter by letter. False (and nothing
+    typed) when it can't: not a Mac, TYPE_SEARCHES=0, no Accessibility permission, or the browser isn't installed."""
+    if not macos.IS_MAC or not config.TYPE_SEARCHES or app not in _PROCESS_NAMES or not macos.accessibility_ok():
+        return False
+    proc = _PROCESS_NAMES[app]
+    if subprocess.run(["open", "-a", app], capture_output=True, timeout=15).returncode != 0:
+        return False
+    for _ in range(30):                                   # wait up to 3 s for it to come to the front
+        if macos.osascript('tell application "System Events" to get name of first process whose frontmost is true',
+                           timeout=5).strip() == proc:
+            break
+        time.sleep(0.1)
+    else:
+        return False
+
+    def press(what: str) -> bool:
+        try:
+            return macos.osascript(_FRONT_THEN, proc, what, timeout=5).strip() == "ok"
+        except Exception:
+            return False
+
+    if not press("newtab"):
+        return False
+    time.sleep(0.25)                                       # the new tab's address bar takes a moment to take keys
+    print(f"  ⌨ typing into {app}: ", end="", flush=True)
+    for ch in query:
+        if not press(ch):
+            print("  (you switched apps, so I stopped typing and opened the results page instead)")
+            return False
+        print(ch, end="", flush=True)
+        time.sleep(config.TYPE_DELAY)
+    print("", flush=True)
+    return press("return")
 
 
 # ---------------------------------------------------------------- contacts

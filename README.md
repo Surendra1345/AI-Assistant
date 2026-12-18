@@ -112,7 +112,7 @@ Scheduled messages (`assistant/scheduler.py`) come in at their set time and run 
 
 ## Visualizer (optional)
 
-A small browser page shows a glowing crystal-sphere that reacts live to your voice: gentle idle breathing, ripples with your mic level while listening, pulses with its own speech while talking. It's plain HTML/CSS/Canvas (`assistant/webui/`), served locally by `assistant/webserver.py` and opened automatically in your default browser. Disable with `SHOW_VISUALIZER=0` in `.env`.
+A small browser page shows a glowing crystal-sphere that reacts live to your voice: gentle idle breathing, ripples with your mic level while listening, pulses with its own speech while talking. It's plain HTML/CSS/Canvas (`assistant/webui/`), served locally by `assistant/webserver.py` and opened in your default browser when you turn it on with `SHOW_VISUALIZER=1` in `.env` (it is off by default).
 
 ## Using it from your phone (optional)
 
@@ -177,7 +177,10 @@ Tests mock the microphone, model APIs, and AppleScript calls, so the full suite 
 | `WAKE_WORD` | `hey_jarvis` | The wake phrase |
 | `WAKE_MODE` | `wakeword` | `wakeword` (tiny model), `whisper` (accent-tolerant), or `enter` (press Enter) |
 | `BRAIN_ORDER` | `claude,groq,ollama` | Fallback order if one is rate-limited or unavailable |
-| `SHOW_VISUALIZER` | `1` | Crystal-sphere browser visualizer on/off |
+| `SHOW_VISUALIZER` | `0` | Crystal-sphere browser visualizer on/off (off by default) |
+| `USER_NAME` | your Mac account's first name | Your name; it wins over a misheard name the AI remembered |
+| `SHOW_STEPS` | `1` | Print each step as it starts ("→ searching Google for ...") |
+| `TYPE_SEARCHES` | `1` | Type Google searches into Chrome letter by letter, like Freefall (needs Accessibility; `0` opens the results page directly) |
 | `REMOTE_ACCESS` | `0` | Reach the assistant from your phone over Wi-Fi at `/chat` - see "Using it from your phone" above |
 | `REMOTE_ACCESS_TOKEN` | empty | Token phone requests must send; blank = a random one is generated and printed each run |
 | `REMOTE_ACCESS_RATE_LIMIT` | `30` | Max phone requests per IP per 60 seconds before they're rejected |

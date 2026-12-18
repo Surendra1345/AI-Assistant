@@ -87,6 +87,9 @@ def _system_prompt(offered: Optional[set] = None, query: str = "") -> str:
         known += f"\n\nEarlier conversations with the user (one line per day):\n{earlier}"
     title_rule = (f'Address the user as "{config.USER_TITLE}" now and then (not in every sentence).' if config.USER_TITLE
                   else "Use the user's name only occasionally, if you know it.")
+    if config.USER_NAME:
+        title_rule += (f' The user\'s name is {config.USER_NAME}. If something you remember gives another name for them, '
+                       f'speech recognition misheard it: call them {config.USER_NAME}.')
     system = SYSTEM.replace("{name}", config.ASSISTANT_NAME).replace("{title_rule}", title_rule)
     if small:
         system = _compact(system, offered)
