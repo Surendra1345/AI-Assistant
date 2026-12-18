@@ -362,13 +362,59 @@ def test_hearing_test_downloads_parakeet_only_on_a_yes(monkeypatch, tmp_path):
     assert hearing._parakeet_ready(parakeet, ask=lambda q: "yes") is True and calls == [1]
 
 
-def test_settings_default_to_how_jarvis_worked_before():
-    assert config.PTT_KEY == "ctrl+space" or config.PTT_KEY
-    v = Voice()
-    if config.PUSH_TO_TALK not in ("on", "only"):
-        assert v.ptt_mode == "off"
-    if config.STT_ENGINE != "parakeet":
-        assert v.stt_engine == "whisper"
+def test_push_to_talk_is_on_by_default_like_freefall(tmp_path):
+    import os
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.exists(os.path.join(root, ".env")):
+        pytest.skip("a .env file sets your own values")
+    env = {k: v for k, v in os.environ.items() if k not in ("PUSH_TO_TALK", "PTT_KEY", "STT_ENGINE")}
+    env["PYTHONPATH"] = root
+    out = subprocess.run([sys.executable, "-c", "from assistant import config as c; "
+                          "print(c.PUSH_TO_TALK, repr(c.PTT_KEY), c.STT_ENGINE)"],
+                         capture_output=True, text=True, env=env, cwd=str(tmp_path))
+    assert out.stdout.split() == ["on", "''", "whisper"], out.stderr
+
+
+# ---------------------------------------------------------------- which shortcut (Dec 18: Control+Space did nothing)
+
+def _prefs(sources: int, symbolic=None):
+    enabled = [{"InputSourceKind": "Keyboard Layout"}] * sources + [{"InputSourceKind": "Non Keyboard Input Method"}]
+    return lambda domain: ({"AppleSymbolicHotKeys": symbolic} if domain == "com.apple.symbolichotkeys"
+                           else {"AppleEnabledInputSources": enabled})
+
+
+def test_one_keyboard_language_keeps_control_space(monkeypatch):
+    monkeypatch.setattr(config, "PTT_KEY", "")
+    assert hotkey.combo(read=_prefs(1)) == "ctrl+space"
+
+
+def test_two_keyboard_languages_move_it_to_control_shift_space(monkeypatch):
+    monkeypatch.setattr(config, "PTT_KEY", "")
+    assert hotkey.combo(read=_prefs(2)) == "ctrl+shift+space"
+
+
+def test_switching_language_turned_off_keeps_control_space(monkeypatch):
+    monkeypatch.setattr(config, "PTT_KEY", "")
+    off = {"60": {"enabled": False}, "61": {"enabled": False}}
+    assert hotkey.combo(read=_prefs(3, off)) == "ctrl+space"
+
+
+def test_a_moved_language_shortcut_frees_control_space(monkeypatch):
+    monkeypatch.setattr(config, "PTT_KEY", "")
+    moved = {"60": {"enabled": True, "value": {"parameters": [32, 49, 0x100000]}},     # Command+Space
+             "61": {"enabled": False}}
+    assert hotkey.combo(read=_prefs(2, moved)) == "ctrl+space"
+
+
+def test_a_chosen_shortcut_is_kept(monkeypatch):
+    monkeypatch.setattr(config, "PTT_KEY", "option+space")
+    assert hotkey.combo(read=_prefs(2)) == "option+space"
+
+
+def test_the_helper_is_an_accessory_app_like_freefalls():
+    src = hotkey.SOURCE.read_text()
+    assert "setActivationPolicy(.accessory)" in src and "setActivationPolicy(.prohibited)" not in src
 
 
 # ------------------------------------------------------------------ doctor

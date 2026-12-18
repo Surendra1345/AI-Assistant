@@ -2,10 +2,12 @@
 Jarvis answers. No wake word, and no guessing when you started or stopped talking, so a quiet microphone or a
 noisy room can't cut you off or make Jarvis miss the start.
 
-    PUSH_TO_TALK=on      hold the shortcut OR say the wake word (both work)
+    PUSH_TO_TALK=on      hold the shortcut OR say the wake word (both work; the default)
     PUSH_TO_TALK=only    the microphone is only open while you hold the shortcut
-    PUSH_TO_TALK=off     as before (the default)
+    PUSH_TO_TALK=off     wake word only
     PTT_KEY=ctrl+space   any key plus modifiers: ctrl, option (alt), shift, cmd. e.g. option+space, f5, cmd+shift+j
+                         Left empty: Control+Space, or Control+Shift+Space when macOS uses Control+Space to switch
+                         the keyboard language on this Mac (as Freefall does).
 
 On a Mac the shortcut is watched by a small helper (mac_audio/JarvisHotkey.swift, built with Apple's swiftc the
 first time, like the echo cancelling helper). It uses macOS's own hotkey registration, which only ever sees this
@@ -85,6 +87,71 @@ def parse(combo: str) -> Shortcut:
     order = ["Control", "Option", "Shift", "Command"]
     names.sort(key=order.index)
     return Shortcut(KEYS[key], mods, "+".join(names + [key.capitalize() if len(key) > 1 else key.upper()]))
+
+
+# ---------------------------------------------------------------- which shortcut (Freefall's rule, MIT License)
+# With more than one keyboard input source, macOS switches the source on Control+Space (and Control+Option+Space)
+# and never passes the key to us: holding it changes the keyboard language instead of talking. Freefall then uses
+# Control+Shift+Space instead; so do we, unless PTT_KEY names a shortcut.
+DEFAULT_COMBO = "ctrl+space"
+FALLBACK_COMBO = "ctrl+shift+space"
+_NS_FLAGS = {0x20000: MODIFIERS["shift"], 0x40000: MODIFIERS["control"], 0x80000: MODIFIERS["option"],
+             0x100000: MODIFIERS["cmd"]}
+
+
+def _defaults(domain: str):
+    """A macOS preferences domain as a dict, or None if it can't be read."""
+    import plistlib
+    try:
+        r = subprocess.run(["defaults", "export", domain, "-"], capture_output=True, timeout=5)
+        return plistlib.loads(r.stdout) if r.returncode == 0 and r.stdout else None
+    except Exception:
+        return None
+
+
+def input_source_shortcuts(symbolic: dict | None) -> list:
+    """(key code, Carbon modifiers) of the enabled input-source shortcuts (60 = previous, 61 = next source).
+    A Mac that never changed them has no entry, and then the macOS defaults apply."""
+    defaults = [("60", (49, MODIFIERS["control"])), ("61", (49, MODIFIERS["control"] | MODIFIERS["option"]))]
+    out = []
+    for sid, default in defaults:
+        entry = (symbolic or {}).get(sid)
+        if not isinstance(entry, dict):
+            out.append(default)
+            continue
+        if not entry.get("enabled"):
+            continue
+        params = ((entry.get("value") or {}).get("parameters")) or []
+        if len(params) < 3:
+            out.append(default)
+            continue
+        mods = sum(bit for flag, bit in _NS_FLAGS.items() if int(params[2]) & flag)
+        out.append((int(params[1]), mods))
+    return out
+
+
+def keyboard_sources(enabled: list | None) -> int:
+    """Keyboard layouts and input methods turned on (the emoji palette and press-and-hold don't count)."""
+    return sum(1 for s in (enabled or []) if isinstance(s, dict) and s.get("InputSourceKind") != "Non Keyboard Input Method")
+
+
+def macos_holds(sc: Shortcut, symbolic=None, enabled=None, read=None) -> bool:
+    """True when macOS acts on this shortcut itself (it switches the keyboard language), so we'd never see it."""
+    if read is None and not macos.IS_MAC:
+        return False
+    read = read or _defaults
+    if symbolic is None:
+        symbolic = (read("com.apple.symbolichotkeys") or {}).get("AppleSymbolicHotKeys")
+    if enabled is None:
+        enabled = (read("com.apple.HIToolbox") or {}).get("AppleEnabledInputSources")
+    return keyboard_sources(enabled) > 1 and (sc.key_code, sc.modifiers) in input_source_shortcuts(symbolic)
+
+
+def combo(read=None) -> str:
+    """The shortcut to use: PTT_KEY if set, else Control+Space unless macOS holds it on this Mac."""
+    if config.PTT_KEY:
+        return config.PTT_KEY
+    return FALLBACK_COMBO if macos_holds(parse(DEFAULT_COMBO), read=read) else DEFAULT_COMBO
 
 
 def binary_path() -> Path:
@@ -214,19 +281,21 @@ class Hotkey:
 def main() -> int:
     """python -m assistant --ptt-test: check the shortcut works before relying on it."""
     import time
-    combo = config.PTT_KEY
-    print(f"Push to talk test for {combo!r}. Press and hold it, let go, a few times. Ctrl+C to finish.")
-    hk = Hotkey(combo, lambda: print("  pressed: Jarvis would listen now", flush=True),
+    chosen = combo()
+    print(f"Push to talk test for {chosen!r}. Press and hold it, let go, a few times. Ctrl+C to finish.")
+    hk = Hotkey(chosen, lambda: print("  pressed: Jarvis would listen now", flush=True),
                 lambda: print("  released: Jarvis would answer now", flush=True))
     why = hk.start()
     if why:
         print(f"It doesn't work yet: {why}")
         return 1
     print(f"Ready: hold {hk.shortcut.display}.")
-    if hk.shortcut.display == "Control+Space":
-        print("  (If nothing shows when you press it, macOS is using Control+Space to switch keyboard language. Turn off\n"
-              "   'Select the previous input source' in System Settings > Keyboard > Keyboard Shortcuts > Input Sources,\n"
-              "   or put PTT_KEY=ctrl+shift+space in .env.)")
+    if config.PTT_KEY and macos_holds(hk.shortcut):
+        print(f"  macOS uses {hk.shortcut.display} to switch keyboard language on this Mac, so holding it may do that\n"
+              "  instead. Remove PTT_KEY from .env to use Control+Shift+Space, or turn off 'Select the previous input\n"
+              "  source' in System Settings > Keyboard > Keyboard Shortcuts > Input Sources.")
+    elif not config.PTT_KEY and hk.shortcut.display != "Control+Space":
+        print("  (Control+Shift+Space, because macOS uses Control+Space to switch keyboard language on this Mac.)")
     try:
         while hk.alive():
             time.sleep(0.2)

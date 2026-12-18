@@ -63,9 +63,10 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
 STT_ENGINE = (os.environ.get("STT_ENGINE", "whisper") or "whisper").strip().lower()
 # Push to talk: hold PTT_KEY and talk, let go when you're done. No wake word, and nothing has to guess when you
 # started or stopped talking. "on" = the shortcut as well as the wake word; "only" = the microphone is open only
-# while you hold it; "off" = wake word only (as before). Check the shortcut works with: python -m assistant --ptt-test
-PUSH_TO_TALK = (os.environ.get("PUSH_TO_TALK", "off") or "off").strip().lower()
-PTT_KEY = os.environ.get("PTT_KEY", "ctrl+space") or "ctrl+space"
+# while you hold it; "off" = wake word only. On by default, like Freefall's. Check it with: python -m assistant --ptt-test
+PUSH_TO_TALK = (os.environ.get("PUSH_TO_TALK", "on") or "on").strip().lower()
+# Empty = Control+Space, or Control+Shift+Space on a Mac where macOS uses Control+Space to switch keyboard language.
+PTT_KEY = (os.environ.get("PTT_KEY", "") or "").strip()
 PTT_MAX_SECONDS = float(os.environ.get("PTT_MAX_SECONDS", "60") or 60)   # longest you can hold it for one request
 # Extra words to expect: names, companies, places, comma separated ("Ramya, Airbus, Hyderabad").
 WHISPER_HINTS = os.environ.get("WHISPER_HINTS", "")

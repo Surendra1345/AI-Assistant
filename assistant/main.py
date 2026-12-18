@@ -202,10 +202,10 @@ def main():
         elif hasattr(voice, "start_push_to_talk"):
             from . import hotkey
             try:
-                key = hotkey.parse(config.PTT_KEY).display
+                key = hotkey.parse(hotkey.combo()).display
             except ValueError:
                 key = config.PTT_KEY
-            print(f"Push to talk: off. To hold {key} and talk, add PUSH_TO_TALK=on to .env and start me again.")
+            print(f"Push to talk: off. To hold {key} and talk, set PUSH_TO_TALK=on in .env (or remove that line) and start me again.")
         if getattr(voice, "stt_engine", "whisper") == "parakeet":
             from . import parakeet
             why = parakeet.problem()

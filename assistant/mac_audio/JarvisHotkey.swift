@@ -26,7 +26,9 @@ guard args.count >= 3, let keyCode = UInt32(args[1]), let modifiers = UInt32(arg
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(.prohibited)      // no Dock icon, no menu: it only listens for the one shortcut
+// .accessory (no Dock icon, no menu), as Freefall does. .prohibited makes it a background-only process, which
+// macOS may not hand hotkey presses to.
+app.setActivationPolicy(.accessory)
 
 var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
              EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]

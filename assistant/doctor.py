@@ -339,9 +339,14 @@ class Doctor:
         if config.PUSH_TO_TALK not in ("on", "only"):
             return
         try:
-            shown = hotkey.parse(config.PTT_KEY).display
+            sc = hotkey.parse(hotkey.combo())
         except ValueError as e:
             self.add(BAD, "Push to talk", str(e), "set PTT_KEY in .env, e.g. PTT_KEY=ctrl+space")
+            return
+        shown = sc.display
+        if config.PTT_KEY and hotkey.macos_holds(sc):
+            self.add(WARN, "Push to talk", f"macOS uses {shown} to switch keyboard language on this Mac, so holding it "
+                     "may do that instead", "remove PTT_KEY from .env to use Control+Shift+Space")
             return
         path, why = hotkey.build()
         if path is None:
