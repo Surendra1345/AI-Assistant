@@ -46,6 +46,9 @@ _QUIT_WORDS = (r"quit|exit|stop listening|shut ?down|shut (?:yourself |it |every
                r"(?:exit|quit|close|stop) (?:the )?(?:program|app|assistant|" + _NAME + r")")
 QUIT = re.compile(r"\W*(?:(?:hey\W+)?(?:" + _NAME + r")\W+)?(?:(?:please|okay|ok|now|alright|right|you can)\W+)*(?:" + _QUIT_WORDS +
                   r")(?:\W+(?:" + _NAME + r"|now|please|completely|for (?:now|today)|then))*\W*", re.I)
+# "yes" said or typed just after an approval question that heard nothing clear (Dec 19: his "yes" came a moment late).
+LATE_YES = re.compile(r"^\W*(?:y|yes|yeah|yep|yup|yes please|yes,? (?:do it|send it|go ahead|please)|go ahead|do it|send it)"
+                      r"\W*$", re.I)
 QUICK_APPROVAL = re.compile(r"^\W*(approve|deny)\s+#?(\d+)\W*$", re.I)
 
 # How people actually talk: "uh, open Spotify", "okay okay set a timer", "Jarvis, can you open Chrome please",
@@ -114,6 +117,7 @@ class Jarvis:
         # phone message must not run in the middle of a spoken one (or swap whose yes/no is asked).
         self._lock = threading.RLock()
         self._unsure = ("", 0.0)       # "Did you say ...?": the words it wasn't sure of, and when it asked
+        self._last_request = None      # the last request that went to the router or the AI, for a late yes
 
     # ------------------------------------------------------------ deciding
 
@@ -147,6 +151,17 @@ class Jarvis:
     def _handle(self, req: Request) -> Reply:
         with self._lock:
             clean = tidy(req.text)
+            if req.source in LOCAL and getattr(self.approvals, "unanswered", None) and not LATE_YES.match(clean):
+                self.approvals.unanswered = None         # something else came first: a later "yes" isn't for that question
+            if req.source in LOCAL and self._last_request is not None and LATE_YES.match(clean) and \
+                    getattr(self.approvals, "unanswered", None):
+                asked = self.approvals.take_unanswered()
+                if asked:
+                    # Run the same request again; its approval question gets this yes instead of being asked again.
+                    self.approvals.late_yes = (asked, time.time())
+                    print("  (taking that as your yes to what I just asked)")
+                    req = self._last_request
+                    clean = tidy(req.text)
             route = self.decide(clean, req.source)
             if route == "empty":
                 return Reply("", "empty")
@@ -159,6 +174,11 @@ class Jarvis:
             if route == "dismiss":
                 return Reply(random.choice(["Anytime.", "Of course.", "At your service.", "Standing by."]), "dismiss",
                              end_conversation=True)
+            if req.source in LOCAL:
+                self._last_request = req
+            note = getattr(self.agent, "note_said", None)
+            if callable(note):
+                note(clean)                              # what was asked in this run (quick commands included)
             ask = getattr(req.respond, "ask", None) if req.source == "phone" else None
             previous = self.approvals.interactive_confirm
             if ask is not None:
@@ -173,6 +193,8 @@ class Jarvis:
                     if asked is not None:                        # "yes" to "Did you say ...?": do what was said
                         req, clean = asked, tidy(asked.text)
                 fast = router.route(clean)
+                if fast == router.DECLINED_SPOKEN and getattr(self.approvals, "unanswered", None):
+                    fast = ""                            # "say or type yes now" was just said: nothing to add
                 if fast is not None:
                     log.info("route=fast source=%s", req.source)
                     self._remember_fast(clean, fast)

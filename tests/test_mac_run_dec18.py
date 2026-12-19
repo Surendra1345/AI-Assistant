@@ -216,7 +216,8 @@ def test_his_name_outranks_a_misheard_one(monkeypatch):
     monkeypatch.setattr(config, "USER_TITLE", "")
     store.execute("INSERT INTO memories (fact, created) VALUES (?, ?)", ("The user's name is Turam.", "2026-12-18"))
     note = main.misheard_name()
-    assert "Turam" in note and "Surendra" in note and "forget memory" in note
+    assert "Turam" in note and "Surendra" in note and "Removed memory" in note     # removed since Dec 19
+    assert not store.query("SELECT 1 FROM memories WHERE fact LIKE '%Turam%'")
     assert "The user's name is Surendra" in brain._system_prompt()
 
 

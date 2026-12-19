@@ -73,6 +73,22 @@ ACKS = {"web_search": "Searching now.", "news_search": "Checking the latest news
         "_rate_wait": "One moment, Groq's free plan wants me to slow down."}
 
 
+def code_version() -> str:
+    """Which code is running ("Code: dev, 5d017f0 from Dec 19 06:09"), so a log shows at once whether a fix is in.
+    On Dec 19 the pointer error after a merge came from a copy that hadn't been pulled."""
+    import subprocess
+    from pathlib import Path
+    root = str(Path(__file__).resolve().parent.parent)
+    try:
+        def git(*args):
+            return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=5).stdout.strip()
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        head = git("log", "-1", "--format=%h from %cd", "--date=format:%b %d %H:%M")
+    except Exception:
+        return ""
+    return f"Code: {branch}, {head}" if branch and head else ""
+
+
 def show_as_it_comes():
     """on_text for the agent: prints "Assistant: " and then each piece of the answer as it arrives, on one line."""
     state = {"open": False}
@@ -124,7 +140,8 @@ def _self_diagnosis() -> str:
 
 def misheard_name() -> str:
     """A remembered "my name is ..." that isn't USER_NAME: speech recognition once saved "Turam" for "Surendra" and the AI
-    greeted him with it. Returns a line saying which memory it is and how to remove it, or ""."""
+    greeted him with it. That memory is removed (it's a mishearing: the name comes from the Mac's own account or
+    USER_NAME in .env), and the line returned says what was removed and how to put it back, or ""."""
     if not config.USER_NAME:
         return ""
     try:
@@ -135,8 +152,13 @@ def misheard_name() -> str:
         m = re.search(r"\b(?:name\s+is|called|call\s+(?:me|him|them|the\s+user))\s+([A-Z][\w'-]+)", r["fact"])
         if m and "user" in r["fact"].lower() + " user" and m.group(1).lower() != config.USER_NAME.lower() and \
                 re.search(r"\b(?:my|user'?s?|the user|their|his|her)\b", r["fact"], re.I):
-            return (f"(I have memory #{r['id']} saying \"{r['fact'][:80]}\", but your name is {config.USER_NAME}. "
-                    f"I'll call you {config.USER_NAME}; say \"forget memory {r['id']}\" to remove it.)")
+            try:
+                store.execute("DELETE FROM memories WHERE id=?", (r["id"],))
+            except Exception:
+                return (f"(I have memory #{r['id']} saying \"{r['fact'][:80]}\", but your name is {config.USER_NAME}. "
+                        f"I'll call you {config.USER_NAME}; say \"forget memory {r['id']}\" to remove it.)")
+            return (f"(Removed memory #{r['id']} \"{r['fact'][:80]}\": your name is {config.USER_NAME}, so it was misheard. "
+                    f"If it was right, say \"remember {r['fact'][:60]}\".)")
     return ""
 
 
@@ -292,6 +314,8 @@ def main():
         else:
             hold = (f" Hold {voice.ptt_display} to talk any time." if getattr(voice, "ptt_mode", "off") == "on" else "")
             print(f"Headphones detected: keep chatting without the wake word.{hold} {talk_over} Say 'shut down' to quit.")
+    if where := code_version():
+        print(where)
     print("Ready. Say or type 'quit' to exit.")
     if note := misheard_name():
         print(note)

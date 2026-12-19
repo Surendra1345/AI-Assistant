@@ -17,6 +17,9 @@ from . import config
 
 log = logging.getLogger("safety")
 
+# A yes said (or typed) this soon after an approval question went unanswered counts for that same request.
+LATE_YES_SECONDS = 60
+
 
 class Approvals:
     def __init__(self, notify: Callable[[str, str], None]):
@@ -25,6 +28,13 @@ class Approvals:
         self._pending: dict[int, dict] = {}
         self._ids = itertools.count(1)
         self.interactive_confirm: Optional[Callable[[str], bool]] = None
+        self.unanswered = None     # (description, when): the last spoken question nothing clear was heard for
+        self.late_yes = None       # (description, when): a yes that came just after it, for the retry to use
+
+    def take_unanswered(self) -> Optional[str]:
+        """The question that just went unanswered, if it was within LATE_YES_SECONDS (and forget it)."""
+        got, self.unanswered = self.unanswered, None
+        return got[0] if got and time.time() - got[1] < LATE_YES_SECONDS else None
 
     def request(self, tool: str, description: str, task_id: Optional[int] = None, timeout: int = 1800) -> bool:
         if tool in config.AUTO_APPROVE:
@@ -34,7 +44,17 @@ class Approvals:
             if self.interactive_confirm is None:
                 log.warning("denied (no way to ask): tool=%s: %s", tool, description)
                 return False
+            late, self.late_yes = getattr(self, "late_yes", None), None
+            if late and late[0] == description and time.time() - late[1] < LATE_YES_SECONDS:
+                # The question went unanswered (nothing clear was heard), then you said or typed yes straight after:
+                # that yes was for exactly this, so it isn't asked a third time.
+                log.info("approved (yes said just after the question): tool=%s: %s", tool, description)
+                print("  (approved: you said yes just after I asked)")
+                return True
             approved = bool(self.interactive_confirm(description))
+            asker = getattr(self.interactive_confirm, "__self__", None)
+            self.unanswered = ((description, time.time())
+                               if not approved and getattr(asker, "last_unclear", False) else None)
             log.info("%s (foreground): tool=%s: %s", "approved" if approved else "denied", tool, description)
             return approved
         # background: park and wait
