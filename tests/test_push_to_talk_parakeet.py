@@ -171,7 +171,7 @@ def test_a_whisper_quiet_voice_is_kept_whole_while_the_key_is_held(monkeypatch):
 def test_holding_the_key_gives_the_request_without_a_wake_word(monkeypatch):
     v = _ptt_voice(monkeypatch, mode="only", stream=lambda v, kw: _HeldStream(v, kw, release_after=12))
     heard = []
-    monkeypatch.setattr(v, "transcribe", lambda audio, prompt=None, fast=False: (heard.append(len(audio)) or ("Hey Jarvis, what's the time", -0.3)))
+    monkeypatch.setattr(v, "transcribe", lambda audio, prompt=None, fast=False, held=False: (heard.append(len(audio)) or ("Hey Jarvis, what's the time", -0.3)))
     threading.Timer(0.1, v._ptt_down).start()
     assert v.listen() == "what's the time"
     assert heard and v.last_active > 0
@@ -465,7 +465,7 @@ def test_a_high_input_volume_with_push_to_talk_names_the_shortcut(monkeypatch):
 
 def test_a_low_input_volume_is_told_to_go_up(monkeypatch):
     tip = _tip(monkeypatch, 40)
-    assert "it's at 40 out of 100" in tip and "about 90" in tip
+    assert "it's at 40 out of 100" in tip and "set it to 90" in tip
 
 
 def test_the_listening_line_names_the_shortcut_when_push_to_talk_is_on(monkeypatch):

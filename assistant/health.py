@@ -82,8 +82,8 @@ class HealthCheck:
         if vol is not None and vol < config.MIN_INPUT_VOLUME:
             self.issues.append(
                 f"! Your Mac's microphone level is low ({vol} out of 100), so I hear your voice very faintly and "
-                "miss words. Raise it: System Settings > Sound > Input > Input volume, to about 90, then talk and "
-                "watch the level bars move.")
+                "miss words. Say or type \"turn up my mic\" and I'll set it to 90, or raise it yourself: System Settings "
+                "> Sound > Input > Input volume.")
 
     def _check_accessibility(self):
         """Not fatal: everything else works. But without it typing, WhatsApp send and media keys fail, so say so now

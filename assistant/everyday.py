@@ -397,16 +397,19 @@ _CONTROLS = {
     "sleep_display": ("cmd", ["pmset", "displaysleepnow"]),
     "wifi_on": ("cmd", ["networksetup", "-setairportpower", "en0", "on"]),
     "wifi_off": ("cmd", ["networksetup", "-setairportpower", "en0", "off"]),
+    "mic_up": ("osascript", "set volume input volume 90"),
     "empty_trash": None,          # deliberately not offered: it can't be undone
 }
 _DONE = {"mute": "Muted.", "unmute": "Sound's back on.", "volume_up": "Louder.", "volume_down": "Quieter.",
          "brightness_up": "Brighter.", "brightness_down": "Dimmer.", "dark_mode_on": "Dark mode on.",
          "dark_mode_off": "Dark mode off.", "lock_screen": "Screen locked.", "sleep_display": "Display off.",
-         "wifi_on": "Wi-Fi on.", "wifi_off": "Wi-Fi off. I can't reach the internet until it's back on."}
+         "wifi_on": "Wi-Fi on.", "wifi_off": "Wi-Fi off. I can't reach the internet until it's back on.",
+         "mic_up": "Your Mac's microphone level is now 90 out of 100, so I'll hear you much better."}
 
 
 @tool("system_control", "Control the Mac: mute/unmute, volume up/down, brightness up/down, dark mode on/off, lock "
-                        "the screen, put the display to sleep, Wi-Fi on/off. (Exact volume: set_volume.)",
+                        "the screen, put the display to sleep, Wi-Fi on/off, mic_up (turn the microphone's input "
+                        "level up to 90). (Exact volume: set_volume.)",
       {"action": {"type": "string", "enum": [k for k, v in _CONTROLS.items() if v]}}, ["action"])
 def system_control(action: str) -> str:
     _mac_only("Controlling the Mac")

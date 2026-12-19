@@ -76,8 +76,10 @@ def build(force: bool = False) -> tuple:
     except Exception as e:
         return None, f"building the on-screen pointer failed ({type(e).__name__}: {e})"
     if r.returncode != 0:
-        first = next((ln for ln in (r.stderr or r.stdout).splitlines() if "error" in ln.lower()), (r.stderr or "")[:200])
-        return None, f"building the on-screen pointer failed: {first.strip()[:240]}"
+        errors = [ln for ln in (r.stderr or r.stdout).splitlines() if "error:" in ln.lower()]
+        first = errors[0] if errors else (r.stderr or "")[:200]
+        more = f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""
+        return None, f"building the on-screen pointer failed: {first.strip()[:240]}{more}"
     os.replace(tmp, out)
     return out, ""
 

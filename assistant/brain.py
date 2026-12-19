@@ -345,7 +345,7 @@ _TOOL_GROUPS = [
                 r"\bcm\b|litre|liter|\bml\b|cups?\b|tablespoon|teaspoon|gallon|acre|hectare|square|\bgb\b|\bmb\b", re.I),
      {"convert", "calculate"}),
     (re.compile(r"battery|charg|wi-?fi|internet|disk|storage|space left|\bmute|unmute|louder|quieter|softer|volume|"
-                r"bright|\bdim\b|dark mode|light mode|\block\b|sleep|display|screen off|turn off the screen|"
+                r"bright|\bdim\b|dark mode|light mode|\block\b|sleep|display|screen off|turn off the screen|\bmic\b|microphone|"
                 r"(system|mac|laptop|computer)\b.{0,15}(status|health|ok)", re.I),
      {"system_status", "system_control", "set_volume"}),
     (re.compile(r"clipboard|copied|\bcopy\b|\bpaste", re.I), {"clipboard_read", "clipboard_write"}),
