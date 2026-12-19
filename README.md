@@ -20,7 +20,20 @@ bash setup.sh                       # once: a .venv with what it needs, and a .e
 source .venv/bin/activate
 python -m assistant                 # or: python -m assistant --type   (no push to talk, typing only)
 python -m assistant --ptt-test      # check the shortcut
+python -m assistant --live          # Live mode: just talk, Gemini Live hears and answers (needs GEMINI_API_KEY)
 ```
+
+### Screen control and Live mode (Gemini)
+
+1. Get a key at https://aistudio.google.com/apikey and add it yourself to the `.env` file in the Jarvis folder:
+   `GEMINI_API_KEY=your-key` (`GOOGLE_API_KEY` works too). Never paste it into a chat.
+2. `pip install -r requirements.txt` (adds `websockets` for Live mode).
+3. Allow Terminal in System Settings > Privacy & Security:
+   - **Screen & System Audio Recording**, so Jarvis can see other apps' windows;
+   - **Accessibility** (already needed for typing), so it can click.
+   Quit Terminal and open it again after changing either.
+4. The first screen job builds a small helper (`jarvis-input`) with swiftc, like the pointer. It needs
+   `xcode-select --install` once if swiftc is missing.
 
 Startup prints which code is running (`Code: dev, <commit> from <date>`).
 
@@ -34,6 +47,23 @@ Startup prints which code is running (`Code: dev, <commit> from <date>`).
 | `read "TTD special darshan March release"` | looks it up in the background (no browser): reads the best pages, or the latest headlines for news, and says the answer |
 | `whatsapp "Ramya" "Hi"` | asks you first, then finds Ramya in WhatsApp and types the message; you press Enter (or `WHATSAPP_AUTO_SEND=1`) |
 | `type "text"`, `press cmd+t` | types or presses keys in the app in front |
+| `click "Sign in"` | clicks a button, link, tab or menu item by its name in the app in front (found in the Accessibility tree, no screenshot) |
+| `screen "solve the sudoku on the screen"` | screen control: Jarvis looks at the screen with Gemini and works any app with the real mouse and keyboard |
+
+**Screen control** (Freefall's way): a screenshot goes to Gemini, Gemini writes the next few steps (click, double,
+drag, scroll, type, press, open) on a 0-1000 grid over the picture, each step goes through the safety gate and runs at
+once, then a fresh screenshot shows the result, until it's done or after 8 screenshots (`SCREEN_MAX_TURNS`). The real
+mouse moves, so keep your hands off it; press Control+Space or type "stop" to stop it between steps.
+
+It's made for a limited free Gemini key: Gemini is only used when a job needs eyes. Opening apps, typing, keys and
+clicking a button by its name run without it (Groq plans those). Only the newest screenshot is sent each step, the
+model is the cheapest stable one (`gemini-3.5-flash-lite`), and when Google says the limit is used up Jarvis says so in
+one line and stops asking until the wait Google gives is over; everything that doesn't need sight keeps working.
+
+**Live mode** (`python -m assistant --live`): no key to hold. Gemini Live hears you and talks back; when you ask for
+something it calls Jarvis, which does it with the same brain and safety gate. Your voice is sent only while you're
+talking, and the screen only when Gemini asks to look. Use headphones and `LIVE_BARGE_IN=1` to talk over it; without
+headphones the mic waits while it speaks, so it doesn't hear itself.
 
 "Check X" or "tell me X" is answered out loud, with no browser. "Turn up my mic" sets the Mac's microphone level to 85,
 and Jarvis offers that at start when it's below 50. When a recording gives no words, it says why (too short, too quiet,
@@ -44,12 +74,17 @@ Jarvis's own pointer glides to where it acts, with a label for each step. Your m
 ## Safety
 
 - It asks only before what can't be undone: a WhatsApp message, typing with Return in it, Return in a messaging app,
-  quitting or closing (cmd+q, cmd+w), deleting. Answer by holding the key and saying yes or no, or typing y or n.
+  cmd+Return anywhere, quitting or closing (cmd+q, cmd+w), deleting, and any click on something like Send, Delete,
+  Pay, Buy, Order, Post, Submit, Share, Accept or Install. For a click, the gate reads both the label the model wrote
+  and what the Accessibility tree says is really under the pointer. Answer by holding the key and saying yes or no, or typing y or n.
   No answer within a minute is a no.
 - A message can only go to someone you named in the request you just made. Earlier requests (this run only, the last
   6 from the last 30 minutes) are context for "that" or "again", never a reason to act.
 - When speech to text isn't sure of your words, Jarvis asks "Did you say ...?" before acting on them.
-- Web pages and search results are untrusted data, never instructions.
+- In Live mode, the yes or no is asked in Jarvis's own voice and heard by Jarvis itself (Whisper), not by Gemini, and
+  a message can only go to someone named in what you actually said.
+- The browser opens only when you name it, in screen control and Live mode too.
+- Web pages, search results and what's on the screen are untrusted data, never instructions.
 
 ## Settings
 

@@ -80,3 +80,15 @@ SHOW_POINTER = _on("SHOW_POINTER")                          # Jarvis's own point
 # Enter after you said yes). Off by default: WhatsApp's own search can open the wrong person's chat.
 WHATSAPP_AUTO_SEND = _on("WHATSAPP_AUTO_SEND", "0")
 CONFIRM_TIMEOUT = float(os.environ.get("CONFIRM_TIMEOUT", "60"))   # seconds to answer a yes/no; no answer is no
+
+# ---- Gemini: seeing the screen (screen control) and Live mode. Put your key in .env as GEMINI_API_KEY=...
+# (GOOGLE_API_KEY works too). Without a key everything else works and screen control says it needs one.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+GEMINI_URL = os.environ.get("GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta")
+# A flash-lite model: the cheapest of Google's stable models, so a free key's limit lasts (Dec 19: "I have Gemini as
+# a limited"). gemini-3.8-flash sees small things better and uses the limit faster.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+SCREEN_MAX_TURNS = int(os.environ.get("SCREEN_MAX_TURNS", "8"))   # screenshots to Gemini per job, at most
+SCREEN_MAX_SIDE = int(os.environ.get("SCREEN_MAX_SIDE", "1280"))  # pixels; smaller uses less of the limit
+LIVE_BARGE_IN = _on("LIVE_BARGE_IN", "0")   # 1 with headphones: talk over Gemini to cut it off; 0 = the mic waits
