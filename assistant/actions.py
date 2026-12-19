@@ -1,0 +1,323 @@
+"""Doing each command on the Mac. Every action says what happened in one line (that line goes back to the brain),
+and Jarvis's pointer glides to where it acts first, so you can watch it work step by step."""
+from __future__ import annotations
+
+import logging
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote_plus, urlsplit
+
+from . import config, macos, pointer
+
+log = logging.getLogger("actions")
+
+
+@dataclass
+class Result:
+    ok: bool
+    text: str                 # what happened, in a line; for `read`, the page text too
+    look: bool = False        # the brain should see this and go on (the page it read)
+
+
+SEARCH_SITES = {
+    "google": "https://www.google.com/search?q={q}",
+    "youtube": "https://www.youtube.com/results?search_query={q}",
+    "maps": "https://www.google.com/maps/search/{q}",
+    "amazon": "https://www.amazon.in/s?k={q}",
+    "github": "https://github.com/search?q={q}",
+}
+PROCESS_NAMES = {"Google Chrome": "Google Chrome", "Brave Browser": "Brave Browser", "Microsoft Edge": "Microsoft Edge",
+                 "Safari": "Safari", "Firefox": "firefox", "Arc": "Arc"}
+_DOMAIN = re.compile(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/?#]\S*)?$", re.I)
+_FOLDERS = {"downloads": "~/Downloads", "desktop": "~/Desktop", "documents": "~/Documents", "home": "~",
+            "applications": "/Applications", "pictures": "~/Pictures", "music": "~/Music", "movies": "~/Movies"}
+
+
+def _run(cmd: list, timeout: int = 15):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _host(url: str) -> str:
+    host = (urlsplit(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def is_web(target: str) -> bool:
+    t = target.strip()
+    return t.lower().startswith(("http://", "https://")) or bool(_DOMAIN.match(t))
+
+
+def web_address(target: str) -> str:
+    t = target.strip().rstrip(".")
+    return t if t.lower().startswith(("http://", "https://")) else "https://" + t
+
+
+# ---------------------------------------------------------------- open
+
+def open_target(target: str) -> Result:
+    target = " ".join(target.split()).rstrip(".")
+    if is_web(target):
+        url = web_address(target)
+        r = _run(["open", "-a", config.BROWSER_APP, url])
+        if r.returncode != 0:
+            r = _run(["open", url])
+        if r.returncode != 0:
+            return Result(False, f"Couldn't open {url}.")
+        point_at_window(PROCESS_NAMES.get(config.BROWSER_APP, config.BROWSER_APP), f"Opened {_host(url)}", "page")
+        return Result(True, f"Opened {url}.")
+    folder = _FOLDERS.get(re.sub(r"(?i)^(?:the|my)\s+|\s+folder$", "", target).lower())
+    if folder:
+        path = str(Path(folder).expanduser())
+        return Result(_run(["open", path]).returncode == 0, f"Opened {path}.")
+    name = re.sub(r"(?i)\s+app$", "", target)
+    r = _run(["open", "-a", name])
+    if r.returncode != 0:
+        return Result(False, f"There's no app called {name} on this Mac.")
+    point_at_window(name, f"Opened {name}", "center", wait=0.6)
+    return Result(True, f"Opened {name}.")
+
+
+def point_at_window(process: str, label: str, aim: str = "center", wait: float = 0.8):
+    if pointer.running():
+        time.sleep(wait)                                   # its window takes a moment to come up
+        pointer.point_at(process, label, aim=aim, settle=0)
+
+
+# ---------------------------------------------------------------- searching like a person
+
+# Before every letter it checks the browser is still in front, so if you click somewhere else the typing stops
+# instead of landing in another app.
+_FRONT_THEN = """on run argv
+  set want to item 1 of argv
+  set what to item 2 of argv
+  tell application "System Events"
+    set front to name of first process whose frontmost is true
+    if front is not want then return "moved:" & front
+    if what is "newtab" then
+      keystroke "t" using command down
+    else if what is "return" then
+      key code 36
+    else
+      keystroke what
+    end if
+  end tell
+  return "ok"
+end run"""
+
+
+def type_in_browser(app: str, query: str) -> bool:
+    """The browser comes forward, a new tab opens and the search is typed into its address bar letter by letter,
+    with the pointer at the address bar. False (and nothing typed) when it can't."""
+    proc = PROCESS_NAMES.get(app)
+    if not macos.IS_MAC or not proc or not macos.accessibility_ok():
+        return False
+    if _run(["open", "-a", app]).returncode != 0:
+        return False
+    for _ in range(30):                                    # up to 3 s for it to come to the front
+        try:
+            if macos.osascript('tell application "System Events" to get name of first process whose frontmost is true',
+                               timeout=5).strip() == proc:
+                break
+        except Exception:
+            return False
+        time.sleep(0.1)
+    else:
+        return False
+
+    def press(what: str) -> bool:
+        try:
+            return macos.osascript(_FRONT_THEN, proc, what, timeout=5).strip() == "ok"
+        except Exception:
+            return False
+
+    if not press("newtab"):
+        return False
+    time.sleep(0.25)
+    drawn = pointer.point_at(proc, f"Typing into {app}", aim="address", press=True)
+    print(f"  ⌨ {query}", end="", flush=True)
+    typed = ""
+    for ch in query:
+        if not press(ch):
+            print("  (you switched apps, so I stopped typing)")
+            return False
+        typed += ch
+        if drawn:
+            pointer.say(f"⌨ {typed}")
+        time.sleep(config.TYPE_DELAY)
+    print("", flush=True)
+    return press("return")
+
+
+def search(query: str, site: str = "google") -> Result:
+    query = " ".join(query.split())
+    if not query:
+        return Result(False, "Nothing to search for.")
+    app = config.BROWSER_APP
+    if site == "google" and type_in_browser(app, query):
+        pointer.say(f"Searching Google for {query}")
+        return Result(True, f"Searched Google for {query} in {app}.")
+    url = SEARCH_SITES.get(site, SEARCH_SITES["google"]).format(q=quote_plus(query))
+    if _run(["open", "-a", app, url]).returncode != 0 and _run(["open", url]).returncode != 0:
+        return Result(False, f"Couldn't open a browser to search for {query}.")
+    where = "" if site == "google" else f" on {site.title()}"
+    return Result(True, f"Searched{where} for {query} in {app}.")
+
+
+# ---------------------------------------------------------------- reading a page to answer from it
+
+_SKIP = re.compile(r"(^|\.)(youtube\.com|youtu\.be|facebook\.com|instagram\.com|x\.com|twitter\.com|tiktok\.com|"
+                   r"pinterest\.com|linkedin\.com)$", re.I)
+
+
+def web_results(query: str, n: int = 6) -> list:
+    from ddgs import DDGS
+    return [r for r in (DDGS().text(query, max_results=n) or []) if str(r.get("href", "")).startswith("http")]
+
+
+def page_text(url: str, limit: int = 6000) -> str:
+    import httpx
+    from bs4 import BeautifulSoup
+    r = httpx.get(url, timeout=20, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (personal assistant)"})
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    for t in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
+        t.decompose()
+    text = re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))
+    return text[:limit]
+
+
+def read(target: str) -> Result:
+    """Open the best page in the browser, where you can see it, and read it for the brain to answer from."""
+    target = " ".join(target.split())
+    results = []
+    if is_web(target):
+        pages = [web_address(target)]
+    else:
+        try:
+            results = web_results(target)
+        except Exception as e:
+            return Result(False, f"The web search failed ({type(e).__name__}).", look=True)
+        if not results:
+            return Result(False, f"No results for {target}.", look=True)
+        pages = [r["href"] for r in results if not _SKIP.search(_host(r["href"]))][:3] or [results[0]["href"]]
+    failed = []
+    for url in pages:
+        if macos.IS_MAC and _run(["open", "-a", config.BROWSER_APP, url]).returncode == 0:
+            point_at_window(PROCESS_NAMES.get(config.BROWSER_APP, config.BROWSER_APP), f"Reading {_host(url)}", "page")
+        try:
+            text = page_text(url)
+        except Exception as e:
+            failed.append(f"{_host(url)} ({type(e).__name__})")
+            continue
+        if len(text.strip()) < 200:
+            failed.append(f"{_host(url)} (almost no text)")
+            continue
+        others = "\n".join(f"- {r.get('title')}: {r.get('href')} | {r.get('body')}" for r in results if r["href"] != url)
+        note = f" Couldn't read: {', '.join(failed)}." if failed else ""
+        return Result(True, f"Read {url}.{note}\nPage text:\n{text}" + (f"\nOther results:\n{others[:1500]}" if others else ""),
+                      look=True)
+    snippets = "\n".join(f"- {r.get('title')}: {r.get('href')} | {r.get('body')}" for r in results)[:2500]
+    return Result(False, f"Couldn't read {', '.join(failed) or 'the page'}." +
+                  (f"\nSearch results:\n{snippets}" if snippets else ""), look=True)
+
+
+# ---------------------------------------------------------------- typing and keys in the app in front
+
+_TYPE = """on run argv
+  tell application "System Events" to keystroke (item 1 of argv)
+end run"""
+_KEY_CODES = {"return": 36, "enter": 76, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53,
+              "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
+              "pageup": 116, "pagedown": 121, **{f"f{i}": c for i, c in zip(range(1, 13),
+                                                                           (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111))}}
+_MODS = {"cmd": "command down", "command": "command down", "ctrl": "control down", "control": "control down",
+         "alt": "option down", "option": "option down", "opt": "option down", "shift": "shift down"}
+
+
+def _accessibility() -> Result | None:
+    if not macos.IS_MAC:
+        return Result(False, "Typing and keys only work on a Mac.")
+    if not macos.accessibility_ok():
+        return Result(False, f"I can't type or press keys yet: {macos.ACCESSIBILITY_HOW}.")
+    return None
+
+
+def type_text(text: str) -> Result:
+    if (no := _accessibility()) is not None:
+        return no
+    for i, line in enumerate(text.split("\n")):
+        if i:
+            macos.osascript('tell application "System Events" to key code 36')
+        if line:
+            macos.osascript(_TYPE, line)
+    return Result(True, f"Typed {len(text)} characters.")
+
+
+def press(keys: list) -> Result:
+    if (no := _accessibility()) is not None:
+        return no
+    mods = [_MODS[k] for k in keys if k in _MODS]
+    main = [k for k in keys if k not in _MODS and k != "fn"]
+    if len(main) != 1:
+        return Result(False, f"Can't press {'+'.join(keys)}.")
+    key = main[0]
+    using = f" using {{{', '.join(mods)}}}" if mods else ""
+    if key in _KEY_CODES:
+        script = f'tell application "System Events" to key code {_KEY_CODES[key]}{using}'
+    else:
+        script = f'tell application "System Events" to keystroke "{key.replace(chr(34), "")}"{using}'
+    macos.osascript(script)
+    return Result(True, f"Pressed {'+'.join(keys)}.")
+
+
+# ---------------------------------------------------------------- WhatsApp
+
+# Cmd+F puts the cursor in WhatsApp's search box; the name and the message come in through argv, so neither can turn
+# into script. Down then Return opens the top match, and the message is typed into its chat box.
+_WHATSAPP = """on run argv
+  set who to item 1 of argv
+  set msg to item 2 of argv
+  tell application "WhatsApp" to activate
+  delay 0.8
+  tell application "System Events"
+    if name of first process whose frontmost is true is not "WhatsApp" then return "not-front"
+    tell process "WhatsApp"
+      keystroke "f" using command down
+      delay 0.4
+      keystroke "a" using command down
+      key code 51
+      keystroke who
+      delay 1.6
+      key code 125
+      delay 0.3
+      key code 36
+      delay 1.2
+      if name of first process whose frontmost is true is not "WhatsApp" then return "not-front"
+      keystroke msg
+    end tell
+  end tell
+  return "typed"
+end run"""
+
+
+def whatsapp(to: str, text: str) -> Result:
+    """Find `to` with WhatsApp's own search, open the top match and type the message. Enter is left to you unless
+    WHATSAPP_AUTO_SEND=1: the top match of a search can be someone else (two Ramyas, a group called Ramya's birthday)."""
+    if (no := _accessibility()) is not None:
+        return no
+    if _run(["open", "-a", "WhatsApp"]).returncode != 0:
+        return Result(False, "WhatsApp isn't installed on this Mac.")
+    pointer.point_at("WhatsApp", f"Finding {to} in WhatsApp", aim="center", settle=0)
+    out = macos.osascript(_WHATSAPP, to, text, timeout=30)
+    if out == "not-front":
+        return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything.")
+    if config.WHATSAPP_AUTO_SEND:
+        pointer.point_at("WhatsApp", f"Sending to {to}", aim="bottom", press=True)
+        macos.osascript('tell application "System Events" to tell process "WhatsApp" to key code 36')
+        return Result(True, f"Sent the WhatsApp message to {to}'s chat (the top match for {to}).")
+    pointer.point_at("WhatsApp", "Check it's the right chat, then press Enter", aim="bottom", settle=0)
+    return Result(True, f"Typed the message in {to}'s chat in WhatsApp. Check it's the right chat, then press Enter "
+                        f"to send it.")
