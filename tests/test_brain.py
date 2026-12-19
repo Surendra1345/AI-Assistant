@@ -129,8 +129,31 @@ def test_an_instant_script_runs_without_the_model_and_once():
 
 def test_actions_without_words_still_say_what_happened():
     b, log, _ = make('search "x"\n', results={"search": Result(True, "Searched Google for x in Google Chrome.")})
-    b.run("search x")
+    b.run("search x in chrome")
     assert log.events[-1] == ("say", "Searched Google for x in Google Chrome.")
+
+
+@pytest.mark.parametrize("request_, browser", [
+    ("check the latest updates in the stock market and tell me", False),
+    ("what are the latest AI models", False),
+    ("open chrome and search the stock market", True),
+    ("search the stock market on google", True),
+])
+def test_the_browser_opens_only_when_he_asks_for_it(request_, browser):
+    b, log, _ = make('search "stock market today"\nopen "moneycontrol.com"\n',
+                     results={"read": Result(True, "Read.", look=False)})
+    b.run(request_)
+    runs = [e[1] for e in log.events if e[0] == "run"]
+    if browser:
+        assert runs == ['search "stock market today"', 'open "moneycontrol.com"']
+    else:
+        assert runs == ['read "stock market today"', 'read "moneycontrol.com"']
+
+
+def test_opening_an_app_is_left_alone():
+    b, log, _ = make('open "WhatsApp"\n')
+    b.run("go to whatsapp")
+    assert [e[1] for e in log.events if e[0] == "run"] == ['open "WhatsApp"']
 
 
 def test_earlier_requests_of_this_run_go_along_untrusted_and_expire():

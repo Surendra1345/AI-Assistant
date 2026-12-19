@@ -30,10 +30,14 @@ Startup prints which code is running (`Code: dev, <commit> from <date>`).
 |---|---|
 | `say "text"` | spoken (macOS voice) and printed, the moment the line is written |
 | `open "Notes"`, `open "github.com"`, `open "Downloads"` | opens an app, a website in Chrome, a folder |
-| `search "TTD darshan tickets"` (`on youtube`, `on maps`...) | Chrome comes forward and the search is typed letter by letter |
-| `read "TTD special darshan March release"` | opens the best page in Chrome, reads it, and answers from it next turn |
+| `search "TTD darshan tickets"` (`on youtube`, `on maps`...) | only when you name Chrome, Google, YouTube or a site, or say "open": Chrome comes forward and the search is typed letter by letter |
+| `read "TTD special darshan March release"` | looks it up in the background (no browser): reads the best pages, or the latest headlines for news, and says the answer |
 | `whatsapp "Ramya" "Hi"` | asks you first, then finds Ramya in WhatsApp and types the message; you press Enter (or `WHATSAPP_AUTO_SEND=1`) |
 | `type "text"`, `press cmd+t` | types or presses keys in the app in front |
+
+"Check X" or "tell me X" is answered out loud, with no browser. "Turn up my mic" sets the Mac's microphone level to 85,
+and Jarvis offers that at start when it's below 50. When a recording gives no words, it says why (too short, too quiet,
+or what Whisper wrote).
 
 Jarvis's own pointer glides to where it acts, with a label for each step. Your mouse never moves.
 

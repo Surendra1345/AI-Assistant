@@ -26,7 +26,10 @@ from . import config
 
 log = logging.getLogger("hearing")
 RATE = 16000
-SILENCE_DBFS = -55.0          # quieter than this in every 30 ms: near silence (speech is about -40 to -15 dBFS)
+# Quieter than this in every 30 ms: near silence. Freefall uses -55 dBFS; on Dec 19 his Mac's input volume was 27 out of
+# 100, where a normal voice peaks around -50, so the bar is lower here. Noise that gets past it is left to Whisper.
+SILENCE_DBFS = -65.0
+last_why = {"text": ""}       # why the last recording gave no words, to say so in a line
 
 
 class HearingError(RuntimeError):
@@ -39,6 +42,11 @@ def _dbfs(chunk) -> float:
         return -120.0
     rms = float(np.sqrt(np.mean(np.square(chunk, dtype="float64"))))
     return 20 * math.log10(rms) if rms > 0 else -120.0
+
+
+def loudest_dbfs(audio, rate: int = RATE) -> float:
+    step = max(1, int(rate * 0.03))
+    return max((_dbfs(audio[i:i + step]) for i in range(0, len(audio), step)), default=-120.0)
 
 
 def heard_speech(audio, rate: int = RATE) -> bool:
@@ -89,9 +97,18 @@ def _groq(audio) -> tuple:
     data = r.json()
     if data.get("segments") is None:
         return str(data.get("text") or ""), 0.0
-    segments = [s for s in data["segments"] if float(s.get("no_speech_prob") or 0) < 0.8]
+    segments = [s for s in data["segments"] if not _noise(float(s.get("no_speech_prob") or 0), float(s.get("avg_logprob") or 0))]
+    if not segments and data["segments"]:
+        heard = " ".join(str(s.get("text") or "").strip() for s in data["segments"])[:60]
+        last_why["text"] = f"Whisper rated what it heard ({heard!r}) as noise, not speech"
     text = " ".join(str(s.get("text") or "").strip() for s in segments)
     return text, min((float(s.get("avg_logprob") or 0) for s in segments), default=0.0)
+
+
+def _noise(no_speech_prob: float, avg_logprob: float) -> bool:
+    """Whisper's own rule for a stretch with no speech: likely silence AND it isn't sure of the words. (Dropping on
+    no_speech_prob alone threw away quiet real speech on Dec 19.)"""
+    return no_speech_prob > 0.6 and avg_logprob < -1.0
 
 
 _local = {"model": None}
@@ -104,20 +121,26 @@ def _whisper_here(audio) -> tuple:
     segments, _ = _local["model"].transcribe(audio, language=config.STT_LANGUAGE or None, beam_size=5,
                                              condition_on_previous_text=False, vad_filter=False,
                                              initial_prompt=_vocabulary())
-    kept = [s for s in segments if s.no_speech_prob < 0.8]
+    kept = [s for s in segments if not _noise(s.no_speech_prob, s.avg_logprob)]
     return " ".join(s.text.strip() for s in kept), min((s.avg_logprob for s in kept), default=0.0)
 
 
 def hear(audio) -> tuple:
     """(words, sureness) for `audio` (16 kHz mono float32). Sureness is Whisper's average log probability for its
     least sure part, 0 (certain) and down. ("", 0.0) for silence or noise."""
-    if len(audio) < RATE * 0.3 or not heard_speech(audio):
+    last_why["text"] = ""
+    if len(audio) < RATE * 0.3:
+        last_why["text"] = f"the recording was only {len(audio) / RATE:.1f} s: hold the key a moment before you start talking"
+        return "", 0.0
+    if not heard_speech(audio):
+        last_why["text"] = (f"it was too quiet to be speech (loudest {loudest_dbfs(audio):.0f} dBFS; a normal voice is "
+                            "about -30). Raise the Mac's microphone level, or speak closer")
         return "", 0.0
     audio = level_up(audio)
     if config.STT == "groq" and config.GROQ_API_KEY:
         try:
             text, sure = _groq(audio)
-            return _not_prompt(clean_transcript(text)), sure
+            return _cleaned(text), sure
         except Exception as e:                       # offline, rate limited: this Mac's Whisper still hears you
             log.warning("Groq speech to text failed, using Whisper here: %s", e)
             print(f"  (Groq couldn't transcribe that: {str(e)[:120]}. Using Whisper on this Mac.)")
@@ -125,7 +148,16 @@ def hear(audio) -> tuple:
         text, sure = _whisper_here(audio)
     except ImportError as e:
         raise HearingError("Whisper isn't installed here (pip install faster-whisper), and there's no Groq key") from e
-    return _not_prompt(clean_transcript(text)), sure
+    return _cleaned(text), sure
+
+
+def _cleaned(text: str) -> str:
+    words = _not_prompt(clean_transcript(text))
+    if text.strip() and not words and not last_why["text"]:
+        last_why["text"] = f"Whisper wrote {text.strip()[:60]!r}, which is what it writes for noise or a lone 'hey Jarvis'"
+    elif not text.strip() and not last_why["text"]:
+        last_why["text"] = "Whisper heard no words in it"
+    return words
 
 
 def _not_prompt(text: str) -> str:

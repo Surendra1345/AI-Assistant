@@ -74,12 +74,42 @@ def test_groq_hears_with_sureness_and_the_names_to_expect(monkeypatch):
         return _R({"text": "x", "segments": [
             {"text": " Send hi to Ramya.", "avg_logprob": -0.2, "no_speech_prob": 0.01},
             {"text": " On WhatsApp.", "avg_logprob": -0.5, "no_speech_prob": 0.02},
-            {"text": " Thank you.", "avg_logprob": -0.9, "no_speech_prob": 0.95}]})
+            {"text": " Thank you.", "avg_logprob": -1.3, "no_speech_prob": 0.95}]})
     monkeypatch.setattr(httpx, "post", post)
     words, sure = hearing.hear(_voice(level=0.004))               # a quiet mic is turned up before it's sent
     assert words == "Send hi to Ramya. On WhatsApp." and sure == -0.5
     assert sent["url"].endswith("/audio/transcriptions") and sent["data"]["model"] == config.GROQ_STT_MODEL
     assert "Ramya" in sent["data"]["prompt"] and "TTD" in sent["data"]["prompt"]
+
+
+def test_quiet_real_speech_whisper_was_doubtful_about_is_kept(monkeypatch):
+    """Dec 19: at input volume 27 most clips came back empty; a high no-speech score alone no longer drops words."""
+    import httpx
+    monkeypatch.setattr(config, "GROQ_API_KEY", "gsk")
+    monkeypatch.setattr(config, "STT", "groq")
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: _R({"segments": [
+        {"text": " Check the stock market.", "avg_logprob": -0.3, "no_speech_prob": 0.7}]}))
+    assert hearing.hear(_voice(level=0.002))[0] == "Check the stock market."
+
+
+@pytest.mark.parametrize("audio, why", [
+    (np.zeros(3000, dtype="float32"), "only 0.2 s"),
+    (np.zeros(32000, dtype="float32"), "too quiet to be speech"),
+])
+def test_it_says_why_a_recording_gave_no_words(audio, why):
+    assert hearing.hear(audio) == ("", 0.0) and why in hearing.last_why["text"]
+
+
+def test_it_says_when_whisper_heard_only_noise(monkeypatch):
+    monkeypatch.setattr(config, "STT", "local")
+    monkeypatch.setattr(hearing, "_whisper_here", lambda a: ("Thanks for watching!", -0.4))
+    assert hearing.hear(_voice())[0] == "" and "Thanks for watching" in hearing.last_why["text"]
+    monkeypatch.setattr(hearing, "_whisper_here", lambda a: ("", 0.0))
+    assert hearing.hear(_voice())[0] == "" and hearing.last_why["text"] == "Whisper heard no words in it"
+
+
+def test_a_voice_at_input_volume_27_counts_as_speech():
+    assert hearing.heard_speech(_voice(level=0.002))                # about -57 dBFS: under Freefall's -55 bar
 
 
 def test_when_groq_cant_hear_this_macs_whisper_does(monkeypatch, capsys):

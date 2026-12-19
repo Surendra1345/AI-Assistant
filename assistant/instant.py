@@ -15,9 +15,11 @@ QUIT = re.compile(r"^\W*(?:quit|exit|shut ?down|shutdown|goodbye|good bye|bye(?:
 _POLITE = re.compile(r"^(?:please\s+|can you\s+|could you\s+|jarvis[,\s]+)+|\s+please$", re.I)
 _TASKY = re.compile(r"\b(and|then|after|before|so|which|if|with|about)\b|[,;:!?]", re.I)
 _BROWSERS = r"(?:google\s+)?chrome|the\s+browser|browser|safari"
+# Only when a browser or a site is named ("open Chrome and search X", "search X on YouTube", "google X"): a plain
+# "search X" or "check X" is looked up in the background and answered out loud, with no browser (Dec 19).
 _SEARCH = [
-    re.compile(rf"^(?:open\s+(?:up\s+)?(?:{_BROWSERS})\s+and\s+)?(?:search|google|look\s+up)\s+(?:for\s+)?(?P<q>.+?)"
-               rf"(?:\s+(?:in|on)\s+(?P<site>{'|'.join(SITES)}|{_BROWSERS}))?\W*$", re.I),
+    re.compile(rf"^(?P<open>open\s+(?:up\s+)?(?:{_BROWSERS})\s+and\s+)?(?P<verb>search|google|look\s+up)\s+(?:for\s+)?"
+               rf"(?P<q>.+?)(?:\s+(?:in|on)\s+(?P<site>{'|'.join(SITES)}|{_BROWSERS}))?\W*$", re.I),
     re.compile(rf"^(?:go\s+to|open)\s+(?P<site>{'|'.join(SITES)})\s+and\s+search\s+(?:for\s+)?(?P<q>.+?)\W*$", re.I),
 ]
 _OPEN = re.compile(r"^(?:open|launch|start|go\s+to)\s+(?:up\s+)?(?:the\s+|my\s+)?(?P<name>[\w .'&+/-]{2,60}?)"
@@ -39,7 +41,9 @@ def match(text: str) -> Optional[str]:
         return f'say {quote(now.strftime("It is %-I:%M %p, %A %-d %B."))}\ndone'
     for pat in _SEARCH:
         m = pat.match(t)
-        if m and not re.search(r"\b(and|then)\b", m.group("q"), re.I):
+        named = m and (m.groupdict().get("open") or m.group("site") or (m.groupdict().get("verb") or "").lower() == "google"
+                       or pat is not _SEARCH[0])
+        if m and named and not re.search(r"\b(and|then)\b", m.group("q"), re.I):
             site = (m.group("site") or "google").lower()
             site = site if site in SITES else "google"
             return f"search {quote(m.group('q').strip())}" + (f" on {site}" if site != "google" else "") + "\ndone"

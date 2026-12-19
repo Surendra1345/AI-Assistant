@@ -84,7 +84,53 @@ def test_read_with_no_page_gives_the_results(monkeypatch, ran):
                                                                  "body": "the snippet"}])
     monkeypatch.setattr(actions, "page_text", lambda url: "blocked")
     r = actions.read("x")
-    assert not r.ok and r.look and "the snippet" in r.text
+    assert r.ok and r.look and "the snippet" in r.text and "Couldn't read the pages" in r.text
+
+
+def test_read_never_opens_the_browser(monkeypatch, ran):
+    """Dec 19: "When I said open the Chrome, only it should open." Looking things up happens in the background."""
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(actions, "web_results", lambda q, n=6: [{"title": "T", "href": "https://tirumala.org/", "body": ""}])
+    monkeypatch.setattr(actions, "page_text", lambda url: PAGE)
+    assert actions.read("TTD darshan").ok and ran == []
+
+
+def test_news_reads_headlines_with_sources_and_the_top_article(monkeypatch, ran):
+    monkeypatch.setattr(actions, "_ddg_news", lambda q, n: [
+        {"title": "Sensex rises 400 points", "href": "https://economictimes.com/a", "body": "Banks lead",
+         "source": "Economic Times", "date": "2026-12-19T06:00"},
+        {"title": "Nifty above 26,000", "href": "https://moneycontrol.com/b", "body": "", "source": "Moneycontrol", "date": ""}])
+    monkeypatch.setattr(actions, "page_text", lambda url, limit=6000: "Full story about the Sensex today. " * 10)
+    r = actions.read("latest stock market updates")
+    assert r.ok and r.text.startswith("Latest headlines for latest stock market updates:")
+    assert "Sensex rises 400 points (Economic Times, 2026-12-19T06:00): Banks lead" in r.text
+    assert "Top article (https://economictimes.com/a)" in r.text
+
+
+def test_news_falls_back_to_google_news_then_a_plain_search(monkeypatch):
+    monkeypatch.setattr(actions, "_ddg_news", lambda q, n: [])
+    monkeypatch.setattr(actions, "_google_news", lambda q, n: [{"title": "Markets today", "href": "https://news.google.com/x",
+                                                                "body": "", "source": "Mint", "date": "Sat"}])
+    assert actions.news_results("stock market")[0]["source"] == "Mint"
+    monkeypatch.setattr(actions, "_google_news", lambda q, n: (_ for _ in ()).throw(RuntimeError("blocked")))
+    monkeypatch.setattr(actions, "_ddg_text", lambda q, n: [{"title": "A", "href": "https://a.example/", "body": ""}])
+    assert actions.news_results("stock market")[0]["title"] == "A"
+
+
+def test_an_empty_search_tries_other_backends_then_news(monkeypatch):
+    calls = []
+
+    class D:
+        def text(self, q, max_results=6, backend="auto"):
+            calls.append(backend)
+            return [{"title": "B", "href": "https://b.example/", "body": ""}] if backend == "bing" else []
+
+        def news(self, q, max_results=6):
+            return []
+    import sys
+    import types
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=D))
+    assert actions.web_results("x")[0]["title"] == "B" and calls == ["auto", "duckduckgo", "bing"]
 
 
 def test_read_a_given_address(monkeypatch, ran):

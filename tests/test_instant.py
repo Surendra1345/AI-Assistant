@@ -11,6 +11,7 @@ from assistant.commands import parse_all
     ("open chrome and search TTD darshan tickets", ['search "TTD darshan tickets"']),
     ("search lofi music on youtube", ['search "lofi music" on youtube']),
     ("search cricket score in chrome", ['search "cricket score"']),
+    ("go to youtube and search lofi", ['search "lofi" on youtube']),
     ("google airbus careers", ['search "airbus careers"']),
     ("type hello there", ['type "hello there"']),
     ("press cmd+t", ["press cmd+t"]),
@@ -22,6 +23,7 @@ def test_instant(said, lines):
 
 
 @pytest.mark.parametrize("said", ["open the settings and turn on dark mode", "when do TTD tickets open",
+                                  "search the latest AI models", "look up TTD tickets",   # answered, no browser
                                   "send hi to Ramya", "search for x and then open y", "how are you", ""])
 def test_anything_else_goes_to_the_brain(said):
     assert instant.match(said) is None
