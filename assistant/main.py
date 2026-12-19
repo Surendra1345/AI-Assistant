@@ -17,8 +17,9 @@ import threading
 import time
 from pathlib import Path
 
-from . import actions, config, hearing, hotkey, instant, macos, pointer
+from . import actions, config, gemini, hearing, hotkey, instant, macos, pointer
 from .brain import Brain
+from .screen_brain import ScreenBrain
 from .commands import Command
 from .mic import Recorder
 from .speech import Speaker
@@ -26,8 +27,22 @@ from .speech import Speaker
 log = logging.getLogger("main")
 
 
+SCREEN = {"brain": None}      # screen control, set up in main()
+
+
 def execute(cmd: Command) -> actions.Result:
     a = cmd.args
+    if cmd.verb == "click":
+        res = actions.click(a)
+        if (not res.ok and "name" in a and "can find" in res.text and SCREEN["brain"] is not None
+                and gemini.available() and not gemini.paused()):
+            # Not in the Accessibility tree (a web page or a game often isn't): only now spend a look with Gemini.
+            return SCREEN["brain"].run(f'click "{a["name"]}"', a.get("request") or a["name"])
+        return res
+    if cmd.verb == "screen":
+        if SCREEN["brain"] is None:
+            return actions.Result(False, "Screen control isn't set up.")
+        return SCREEN["brain"].run(a["task"], a.get("request") or a["task"])
     if cmd.verb == "open":
         return actions.open_target(a["target"])
     if cmd.verb == "search":
@@ -52,10 +67,16 @@ class Inputs:
         self.speaker, self.recorder = speaker, recorder
         self.held = threading.Event()
         self.display = "Control+Space"
+        self.busy = threading.Event()            # a request is being worked on
+        self.cancel = threading.Event()          # stop it between steps (the key pressed, or "stop" typed)
+        self.asking = False                      # a yes/no question is open: the key answers it, doesn't stop
 
     # hotkey callbacks (the helper's thread)
     def down(self):
         self.speaker.stop()                      # pressing the key while it talks stops it, so you can talk
+        if self.busy.is_set() and not self.asking:
+            self.cancel.set()                    # and stops a job on the screen between steps
+            print("  (stopping after this step)", flush=True)
         self.held.set()
         if not self.recorder.start():
             print(f"  (the microphone didn't open: {self.recorder.error})", flush=True)
@@ -75,6 +96,10 @@ class Inputs:
                 if not line:
                     return
                 if line.strip():
+                    if self.busy.is_set() and not self.asking and hearing.is_stop(line.strip()):
+                        self.cancel.set()
+                        print("  (stopping after this step)", flush=True)
+                        continue
                     self.events.put(("typed", line.strip()))
         threading.Thread(target=loop, daemon=True, name="typing").start()
 
@@ -114,6 +139,13 @@ def make_ask(inputs: Inputs, speaker: Speaker):
     """Ask a yes or no question. Answer by holding the key and saying it, or by typing y or n. No answer within
     CONFIRM_TIMEOUT seconds, or anything that isn't a plain yes, is a no."""
     def ask(question: str) -> bool:
+        inputs.asking = True
+        try:
+            return _ask(question)
+        finally:
+            inputs.asking = False
+
+    def _ask(question: str) -> bool:
         print(f"\n  ASKING: {question}\n  (hold {inputs.display} and say yes or no, or type y or n and press Enter)",
               flush=True)
         speaker.say(question, show=False)
@@ -156,6 +188,11 @@ def startup_lines() -> list:
         lines.append(f"✓ Hearing: Groq {config.GROQ_STT_MODEL} (your recording goes to Groq while you hold the key)")
     else:
         lines.append(f"✓ Hearing: Whisper {config.WHISPER_MODEL} on this Mac")
+    if config.GEMINI_API_KEY:
+        lines.append(f"✓ Screen control: Gemini ({config.GEMINI_MODEL}), only for jobs that need to see the screen "
+                     "(a screenshot goes to Google each step)")
+    else:
+        lines.append("- Screen control is off: add GEMINI_API_KEY to .env to let me see the screen and click around")
     if macos.IS_MAC and not macos.accessibility_ok(max_age=0):
         lines.append(f"! Typing, keys and WhatsApp need Accessibility: {macos.ACCESSIBILITY_HOW}")
     return lines
@@ -193,6 +230,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if "--ptt-test" in argv:
         return hotkey.main()
+    if "--live" in argv:
+        from . import live
+        return live.run()
     try:
         config.HOME.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -216,6 +256,8 @@ def main(argv=None) -> int:
     pointer.warm()
     ask = make_ask(inputs, speaker)
     brain = Brain(execute, ask, speaker)
+    SCREEN["brain"] = ScreenBrain(execute, ask, speaker)
+    brain.cancel = SCREEN["brain"].cancel = inputs.cancel
     inputs.start_typing()
     if where := code_version():
         print(where)
@@ -247,12 +289,16 @@ def main(argv=None) -> int:
                     speaker.say("Okay. Hold the key and say it again, or type it.")
                     continue
             script = instant.match(text)
+            inputs.cancel.clear()
+            inputs.busy.set()
             try:
                 brain.run(text, script=script)
             except Exception as e:                          # never die on one request
                 log.exception("request failed: %r", text)
                 print(f"  (that broke: {type(e).__name__}: {str(e)[:200]})", flush=True)
                 speaker.say("Sorry, that broke on my side. Try again.")
+            finally:
+                inputs.busy.clear()
     except KeyboardInterrupt:
         print("\nBye.")
         return 0

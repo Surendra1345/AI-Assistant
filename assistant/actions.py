@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
-from . import config, macos, pointer
+from . import config, macos, mouse, pointer
 
 log = logging.getLogger("actions")
 
@@ -363,6 +363,64 @@ def press(keys: list) -> Result:
         script = f'tell application "System Events" to keystroke "{key.replace(chr(34), "")}"{using}'
     macos.osascript(script)
     return Result(True, f"Pressed {'+'.join(keys)}.")
+
+
+# ---------------------------------------------------------------- the mouse
+
+def under(cmd) -> str:
+    """What a click lands on (title and description from the Accessibility tree), for the safety gate. A named click
+    keeps what it found in cmd.args["_found"], so it clicks the same thing it was checked on."""
+    if getattr(cmd, "verb", "") != "click" or not macos.IS_MAC:
+        return ""
+    try:
+        if "name" in cmd.args:
+            if "_found" not in cmd.args:
+                cmd.args["_found"] = mouse.find(cmd.args["name"])
+            found = cmd.args["_found"]
+            return found.words() if found else ""
+        if "px" in cmd.args:
+            return mouse.at(cmd.args["px"], cmd.args["py"]).words()
+    except mouse.MouseError:
+        return ""
+    return ""
+
+
+def click(args: dict) -> Result:
+    """click "Name" (found in the app in front), or a point in macOS points (px, py) from screen control."""
+    if (no := _accessibility()) is not None:
+        return no
+    try:
+        if "name" in args:
+            found = args["_found"] if "_found" in args else mouse.find(args["name"])
+            if found is None:
+                return Result(False, f'There\'s no "{args["name"]}" I can find in the app in front.')
+            mouse.click(found.x, found.y)
+            what = found.title or args["name"]
+            return Result(True, f'Clicked "{what}"' + (f" ({found.role[2:].lower()})" if found.role else "") + ".")
+        mouse.click(args["px"], args["py"], args.get("button", "left"), args.get("count", 1))
+        what = f' "{args["label"]}"' if args.get("label") else ""
+        return Result(True, f"Clicked{what}.")
+    except mouse.MouseError as e:
+        return Result(False, f"I couldn't click: {e}.")
+
+
+def mouse_step(verb: str, args: dict) -> Result:
+    """move / drag / scroll, with points already in macOS points."""
+    if (no := _accessibility()) is not None:
+        return no
+    try:
+        if verb == "move":
+            mouse.move(args["px"], args["py"])
+            return Result(True, "Moved the pointer.")
+        if verb == "drag":
+            mouse.drag(args["px1"], args["py1"], args["px2"], args["py2"])
+            return Result(True, "Dragged.")
+        if verb == "scroll":
+            mouse.scroll(args["px"], args["py"], args["dx"], args["dy"])
+            return Result(True, "Scrolled.")
+    except mouse.MouseError as e:
+        return Result(False, f"I couldn't move the mouse: {e}.")
+    return Result(False, f"Nothing runs {verb}.")
 
 
 # ---------------------------------------------------------------- WhatsApp

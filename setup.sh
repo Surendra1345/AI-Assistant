@@ -16,5 +16,7 @@ pip install -r requirements.txt
 echo
 echo "Done. Next:"
 echo "  1. Put your GROQ_API_KEY (free: console.groq.com) in .env"
+echo "     For screen control and Live mode, also GEMINI_API_KEY (aistudio.google.com/apikey)"
 echo "  2. Run: source .venv/bin/activate && python -m assistant"
 echo "  3. Hold Control+Space and talk; let go when you're done. Or type a request and press Enter."
+echo "     Or: python -m assistant --live   (hands-free with Gemini Live)"

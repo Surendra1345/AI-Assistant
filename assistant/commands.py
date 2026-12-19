@@ -11,6 +11,14 @@ writes short commands instead of prose and calls, and nothing waits for the whol
     press KEY[+KEY]               press a key or shortcut (cmd+t, return, escape)
     wait MS                       wait (at most 10 seconds)
     done "summary"                the request is finished
+    click "Name"                  click a button, link, tab or menu item by its name in the app in front (no screenshot)
+    screen "task"                 hand a job that needs seeing and clicking on the screen to screen control (Gemini)
+
+Screen control (assistant/screen_brain.py) also writes mouse lines, on a 0-1000 grid over the screenshot it sees:
+
+    click X Y ["label"] [right|middle] [x2|x3]
+    double X Y ["label"]          move X Y          drag X1 Y1 X2 Y2 ["label"]
+    scroll X Y DX DY              (DY > 0 scrolls down, by about that many pixels)
 
 The grammar and the parser follow Freefall's (src/freefall/commands.py, https://github.com/walidboulanouar/freefall,
 MIT License, Copyright (c) 2026 Freefall contributors): quoted strings with \\n and \\" escapes, list markers and code
@@ -28,6 +36,10 @@ SITES = ("google", "youtube", "maps", "amazon", "github")
 KEYS = {"return", "enter", "escape", "esc", "tab", "space", "delete", "backspace", "up", "down", "left", "right",
         "home", "end", "pageup", "pagedown"} | {f"f{i}" for i in range(1, 13)}
 MODIFIERS = {"cmd", "command", "ctrl", "control", "alt", "option", "opt", "shift", "fn"}
+VERBS = {"say", "open", "search", "read", "whatsapp", "type", "press", "wait", "done", "screen"}
+MOUSE_VERBS = {"click", "double", "move", "drag", "scroll"}
+MAX_SCROLL = 5000
+_NUM = r"-?\d+(?:\.\d+)?"
 
 
 @dataclass
@@ -83,8 +95,45 @@ def _tail(rest: str, strings: list[str]) -> str:
     return (m.group(2) if m else "").strip().lower()
 
 
-def parse_line(line: str) -> Optional[Parsed]:
-    """A Command, a Rejected (looked like a command but wasn't valid), or None (prose)."""
+def _mouse(verb: str, rest: str, s: str) -> Parsed:
+    """click / double / move / drag / scroll, with points on the 0-1000 grid."""
+    label = ""
+    m = re.search(r'(["\'])(.*?)(?<!\\)\1', rest)
+    if m:
+        label = " ".join(m.group(2).split())
+        rest = rest[:m.start()] + " " + rest[m.end():]
+    words = rest.lower().replace(",", " ").split()
+    nums = []
+    while words and re.fullmatch(_NUM, words[0]):
+        nums.append(float(words.pop(0)))
+    need = {"click": 2, "double": 2, "move": 2, "drag": 4, "scroll": 4}[verb]
+    if len(nums) < need:
+        return Rejected(s, f"{verb} needs {need} numbers")
+    pts = nums[:need] if verb != "scroll" else nums[:2]
+    if any(not -5 <= n <= 1005 for n in pts):
+        return Rejected(s, "points are on the 0-1000 grid")
+    pts = [min(max(n, 0.0), 1000.0) for n in pts]
+    if verb == "scroll":
+        dx, dy = (max(-MAX_SCROLL, min(MAX_SCROLL, int(n))) for n in nums[2:4])
+        return Command("scroll", {"x": pts[0], "y": pts[1], "dx": dx, "dy": dy}, s)
+    if verb == "drag":
+        return Command("drag", {"x1": pts[0], "y1": pts[1], "x2": pts[2], "y2": pts[3], "label": label}, s)
+    if verb == "move":
+        return Command("move", {"x": pts[0], "y": pts[1]}, s)
+    button, count = "left", 2 if verb == "double" else 1
+    for w in words:
+        if w in ("left", "right", "middle"):
+            button = w
+        elif re.fullmatch(r"x?[123]x?", w):
+            count = int(w.strip("x"))
+        elif w not in ("click",):
+            return Rejected(s, f"unknown click option {w!r}")
+    return Command("click", {"x": pts[0], "y": pts[1], "button": button, "count": count, "label": label}, s)
+
+
+def parse_line(line: str, screen: bool = False) -> Optional[Parsed]:
+    """A Command, a Rejected (looked like a command but wasn't valid), or None (prose).
+    screen: also take the mouse lines (only screen control, which sees the screen, writes them)."""
     s = _PREFIX.sub("", line.translate(_SMART).strip(), count=1).rstrip("`").strip()
     if not s:
         return None
@@ -93,8 +142,20 @@ def parse_line(line: str) -> Optional[Parsed]:
         return None
     verb, rest = m.group(1).lower(), m.group(2)
     verb = {"speak": "say", "reply": "say", "launch": "open", "google": "search", "browse": "read",
-            "message": "whatsapp", "finish": "done", "key": "press"}.get(verb, verb)
-    if verb not in {"say", "open", "search", "read", "whatsapp", "type", "press", "wait", "done"}:
+            "message": "whatsapp", "finish": "done", "key": "press", "doubleclick": "double",
+            "double_click": "double", "rightclick": "click", "right_click": "click"}.get(verb, verb)
+    if verb == "click" and not re.match(r"^\s*-?\d", rest):
+        # click "Name": a button, link, tab or menu item found by its name in the app in front (the Accessibility
+        # tree), so no screenshot is needed. Any brain may write it.
+        names = _strings(rest)
+        if not names or not names[0].strip():
+            return Rejected(s, 'click needs "Name" or X Y')
+        return Command("click", {"name": " ".join(names[0].split())[:120]}, s)
+    if screen and verb in MOUSE_VERBS:
+        if re.match(r"^(?:right_?click)\b", s, re.I):
+            rest += " right"
+        return _mouse(verb, rest, s)
+    if verb not in VERBS:
         return None
     strings = _strings(rest)
     if verb == "press":
@@ -127,7 +188,7 @@ def parse_line(line: str) -> Optional[Parsed]:
         return Command("search", {"query": text, "site": site if site in SITES else "google"}, s)
     if not text.strip() and verb not in ("done",):
         return Rejected(s, "empty")
-    key = {"say": "text", "open": "target", "read": "target", "type": "text", "done": "text"}[verb]
+    key = {"say": "text", "open": "target", "read": "target", "type": "text", "done": "text", "screen": "task"}[verb]
     return Command(verb, {key: text}, s)
 
 
@@ -137,6 +198,7 @@ class LineParser:
     buffer: str = ""
     in_fence: bool = False
     prose: list = field(default_factory=list)
+    screen: bool = False
 
     def feed(self, chunk: str) -> list:
         self.buffer += chunk
@@ -158,7 +220,7 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest):
                 return []
             line = rest
-        p = parse_line(line)
+        p = parse_line(line, screen=self.screen)
         if p is None:
             if stripped:
                 self.prose.append(stripped)
@@ -166,6 +228,6 @@ class LineParser:
         return [p]
 
 
-def parse_all(text: str) -> list:
-    p = LineParser()
+def parse_all(text: str, screen: bool = False) -> list:
+    p = LineParser(screen=screen)
     return p.feed(text) + p.flush()

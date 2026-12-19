@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from typing import Callable, Iterator, Optional
 
-from . import config, gate, pointer
+from . import actions, config, gate, pointer
 from .actions import Result
 from .commands import Command, LineParser, Rejected, quote
 
@@ -38,6 +38,8 @@ search "query"                   type a search into Chrome, on screen; add: on y
 whatsapp "Name" "message"        type a WhatsApp message to someone (the user is asked first)
 type "text"                      type into the app in front (\\n for a new line)
 press KEY[+KEY]                  for example press cmd+t, press return, press escape
+click "Name"                     click a button, link, tab or menu item by its name in the app in front (no screen needed)
+screen "job"                     a job that needs seeing the screen: clicking things you can't name, scrolling, games, forms, "what's on my screen"; it looks with Gemini and works any app with the mouse and keys
 wait MS                          wait, at most 10000
 done "summary"                   the request is finished
 
@@ -46,6 +48,7 @@ How to work:
 - Facts from the web (dates, times, prices, schedules, news, markets, anything current or that you aren't sure of): write read "a short search", stop, and answer next turn with say in two or three sentences, naming the source. Never give current facts from memory.
 - "Check X", "tell me", "what's the latest": look it up with read and say the answer. Use search or open a website ONLY when the user names Chrome, the browser, Google, YouTube or a site, or says "open". Otherwise never open the browser.
 - If read finds nothing useful, say so in a sentence and offer to open it in Chrome. Don't open it yourself.
+- Controlling apps: use open, type, press and click "Name" when you know the names (they're instant). Use screen "the job in the user's words" only when it needs eyes: where things are, what's on the screen, a game, a form, anything you can't name. Screen control uses the user's limited Gemini allowance, so don't use it for what open, type, press or click can do.
 - Chat, or a question you can answer yourself: say "the answer" then done.
 - After read, stop and wait for the page. Otherwise write every command the request needs at once.
 - "Open Chrome and search X" is open plus search, or just search. "Search X on YouTube" is search "X" on youtube.
@@ -65,6 +68,20 @@ read "stock market today Sensex Nifty"
 User: send hi to Ramya on WhatsApp
 whatsapp "Ramya" "Hi"
 done "Typed hi to Ramya"
+User: open spotify and play
+open "Spotify"
+wait 1500
+press space
+done "Opened Spotify and pressed play"
+User: click the sign in button
+click "Sign in"
+done
+User: solve this sudoku on my screen
+screen "solve the sudoku on the screen"
+done
+User: scroll down a bit
+screen "scroll down a bit"
+done
 User: how are you
 say "All good, and ready when you are."
 done"""
@@ -185,12 +202,14 @@ class Brain:
         return (SYSTEM.replace("{name}", config.ASSISTANT_NAME).replace("{user}", user) + self._history_hint()
                 + f"\n\nNow: {datetime.now().strftime('%A %d %B %Y, %H:%M')}")
 
-    def run(self, request: str, script: Optional[str] = None) -> str:
+    def run(self, request: str, script: Optional[str] = None, heard: Optional[str] = None) -> str:
         """Do `request`. Returns what came of it in a line (also kept for the next request's context).
-        script: command lines to run instead of asking the model (an instant command)."""
+        script: command lines to run instead of asking the model (an instant command).
+        heard: the user's own words, when `request` was written by someone else (Live mode's model): the safety
+        gate goes by these, so a message can only go to someone the user named."""
         chat = (lambda _messages: iter([script])) if script is not None else self.chat
         messages = [{"role": "system", "content": self.system()}, {"role": "user", "content": request}]
-        st = {"said": False, "halt": False, "last": "", "fail": "", "outcome": []}
+        st = {"said": False, "halt": False, "last": "", "fail": "", "outcome": [], "heard": request if heard is None else heard}
         for _turn in range(max(1, config.MAX_TURNS)):
             parser, written, looked, finished, ran = LineParser(), [], [], None, 0
             st["read"] = False
@@ -255,7 +274,7 @@ class Brain:
         if p.verb == "wait":
             time.sleep(p.args["ms"] / 1000)
             return "ran"
-        if p.verb in ("search", "open") and not _wants_browser(request) and (p.verb == "search" or
+        if p.verb in ("search", "open") and not _wants_browser(st["heard"]) and (p.verb == "search" or
                                                                               _web_target(p.args.get("target", ""))):
             # He asked to check or be told something, not for the browser: look it up in the background instead.
             target = p.args.get("query") or p.args.get("target")
@@ -263,7 +282,10 @@ class Brain:
         self.show(f"  → {p.raw}")
         verb, _, rest = p.raw.partition(" ")
         pointer.say(f"{verb.title()} {rest}".strip())
-        stopped = gate.run_checked(p, request, self.ask)
+        said_by_user = st["heard"]
+        if p.verb in ("screen", "click"):
+            p.args["request"] = said_by_user
+        stopped = gate.run_checked(p, said_by_user, self.ask, under=actions.under)
         if stopped:
             # A no, or a refusal, ends the request: nothing after it runs, and it isn't tried again.
             self.show(f"    {stopped}")
