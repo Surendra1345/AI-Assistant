@@ -341,8 +341,13 @@ _GREETING_MISHEARD = {"high": "Hi", "hai": "Hi", "hii": "Hi", "hiii": "Hi", "hy"
 
 
 def _fix_greeting(message: str) -> str:
-    key = re.sub(r"[^a-z]", "", message.lower())
-    return _GREETING_MISHEARD.get(key, message) if len(message.split()) == 1 else message
+    # "Send high messages to Ramya" (Dec 19): the word "message(s)" belongs to the request, not the message.
+    words = message.split()
+    if len(words) == 2 and re.fullmatch(r"(?i)messages?|msg|text", re.sub(r"[^A-Za-z]", "", words[1])) and \
+            re.sub(r"[^a-z]", "", words[0].lower()) in set(_GREETING_MISHEARD) | {"hi"}:
+        message, words = re.sub(r"[^\w]+$", "", words[0]), words[:1]
+    key = re.sub(r"[^a-z]", "", words[0].lower()) if words else ""
+    return _GREETING_MISHEARD.get(key, message) if len(words) == 1 else message
 
 
 def _describe_whatsapp(a: dict) -> str:

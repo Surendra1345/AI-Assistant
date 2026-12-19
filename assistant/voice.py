@@ -56,6 +56,15 @@ def looks_repeated(text: str, min_times: int = 2) -> bool:
         return False
     return len(parts) >= max(min_times, 4) or (len(parts[0].split()) >= 3 and len(parts) >= min_times)
 
+# "Hey Jarvis" said on its own, and how Whisper writes it on a quiet or Bluetooth mic.
+_WAKE_ONLY = re.compile(r"^\W*(?:(?:hey|hi|hay|a|ok|okay|yo)\W+)?(?:jarvis|jervis|jarvas|jarvi|javis|travis|service|"
+                        r"as always|always|harvest|garvis|nervous)\W*$", re.I)
+
+# Lines Whisper makes up from silence or faint noise (it learned them from video subtitles).
+_MADE_UP = re.compile(r"^\W*(?:(?:thanks|thank you) (?:so much )?for watching|please subscribe|(?:like and )?subscribe(?: to my channel)?|"
+                      r"see you (?:in the )?next (?:video|time)|subtitles by .*)\W*$", re.I)
+
+
 def collapse_repeats(text: str) -> str:
     """One copy of a phrase Whisper wrote out several times ("Open Chrome. Open Chrome. Open Chrome." -> "Open
     Chrome."), for push to talk, where holding the shortcut already says someone was talking. Anything else as is."""
@@ -98,6 +107,8 @@ class Voice:
         # Freefall's [y/N] prompt. Only lines typed after the question count.
         self._typed_wanted = threading.Event()
         self._typed_answer = None
+        self._typed_request = None   # words typed in the terminal outside an approval: the next request
+        self.last_unclear = False    # the last approval question heard nothing clear (not a no)
         self.last_spoken = ""    # what we last said out loud (to recognise our own voice coming back through the mic)
         self.spoke_end = 0.0
         self.speaking_text = ""  # what we are saying right now (to recognise our own voice in the mic)
@@ -561,7 +572,8 @@ class Voice:
                 segments, good = cpu_segments, self._keep(cpu_segments)
         self.last_conf = sum(s.avg_logprob for s in good) / len(good) if good else -9.0
         text = " ".join(s.text.strip() for s in good).strip()
-        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt):
+        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt) and \
+                not self._answer_allowed(prompt, held, good):
             # Whisper sometimes "hears" its own hint words on a breath or a click: that's nothing you said.
             good, text = [], ""
         if held and text:
@@ -582,12 +594,22 @@ class Voice:
             log.warning("Parakeet unavailable, using Whisper: %s", why)
             return None
         text = " ".join((text or "").split())
-        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt):
+        if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt) and not held \
+                and prompt != self.YES_NO_PROMPT:
             text = ""                               # the same guard as Whisper's: a hint echoed back on a breath
         self.last_conf = conf if text else -9.0
         self.last_doubtful = bool(text) and looks_repeated(text)
         self.last_drop = "" if text else "Parakeet found no words in it"
         return text, self.last_conf
+
+    def _answer_allowed(self, prompt, held: bool, segments) -> bool:
+        """Words that are also in the hint can still be what was said. For an approval the hint is the answers
+        themselves ("Yes, go ahead. No, don't. ..."), so a plain "Yes." always matched it and was thrown away as an
+        echo: on Dec 19 his yes was dropped twice and nothing was sent. Kept when he was holding push to talk, or
+        when Whisper is sure it was speech."""
+        if prompt != self.YES_NO_PROMPT:
+            return False
+        return held or bool(segments) and max(s.no_speech_prob for s in segments) < 0.4
 
     @staticmethod
     def _keep(segments) -> list:
@@ -723,6 +745,13 @@ class Voice:
                     if line.strip():
                         self._typed_answer = line.strip()
                     continue
+                if line.strip():
+                    # Typed words are a request, as "Say or type 'quit'" promises: picked up at once, like a press of
+                    # the push-to-talk shortcut (it used to be thrown away, so a typed "yes" did nothing).
+                    self._typed_request = line.strip()
+                    if self.speaking:
+                        self.stop_requested = True
+                    continue
                 self.ptt_until = time.time() + 12
                 if self.speaking:
                     self.stop_requested = True               # Enter while it talks = stop talking
@@ -770,7 +799,10 @@ class Voice:
         self.ptt_held.clear()
 
     def ptt_waiting(self) -> bool:
-        """True while the shortcut is held, or after a press that hasn't been listened to yet."""
+        """True while the shortcut is held, or after a press that hasn't been listened to yet, or when a typed request
+        is waiting (every listening loop already stops for a press, so typed words are picked up the same way)."""
+        if getattr(self, "_typed_request", None):
+            return True
         return getattr(self, "ptt_mode", "off") != "off" and (self.ptt_held.is_set() or self._ptt_pressed_at > self._ptt_used_at)
 
     def _remember(self, block, now: float):
@@ -821,6 +853,11 @@ class Voice:
     def _listen_ptt(self, prompt: str = None) -> str:
         """Record while the shortcut is held, then write down what was said. No wake word needed.
         prompt: words to expect (the yes/no answers while an approval is asked)."""
+        typed = getattr(self, "_typed_request", None)
+        if typed:                                    # typed in the terminal: that's the request, nothing to record
+            self._typed_request = None
+            self.last_conf, self.last_active = 1.0, time.time()
+            return typed
         self._ptt_used_at = time.time()
         if self.visualizer is not None:
             self.visualizer.set_mode("listening")
@@ -832,6 +869,16 @@ class Voice:
             return ""
         text, conf = self.transcribe(audio, prompt=prompt or hints_prompt(), held=True)
         self.last_conf = conf
+        if text and _WAKE_ONLY.match(text):
+            # Just "hey Jarvis" (Whisper wrote it as "As always." on Dec 19, and the AI made a request up from it):
+            # nothing to do yet, so listen for what comes next without the wake word.
+            print(f"(heard {text!r}: sounds like just 'hey jarvis'. Go ahead, I'm listening.)")
+            self.last_active = time.time()
+            return ""
+        if text and _MADE_UP.match(text):
+            # Whisper's stock line on a quiet or empty clip ("Thanks for watching!", Dec 19): nobody said it.
+            self.last_drop = f"Whisper wrote {text!r}, its usual made-up line for a quiet clip"
+            text = ""
         if not text:
             self._noise_at = 0.0
             self._no_words(audio)
@@ -1608,6 +1655,7 @@ class Voice:
         print(f"  ({how})")
         self._listen_paused.set()        # make the wake-word listener (phone mode) hand over the mic
         self._typed_answer = None        # only what's typed after the question counts
+        self.last_unclear = False
         if getattr(self, "_typed_wanted", None) is None:
             self._typed_wanted = threading.Event()
         self._typed_wanted.set()
@@ -1631,7 +1679,9 @@ class Voice:
                 if answer is not None:
                     return answer
                 # unclear (empty, off-topic, Whisper repeating itself) - ask once more, briefly, before defaulting to no
-            self.speak("I didn't catch a clear yes, so I won't do it.", barge=False)
+            self.last_unclear = True     # not a no: a yes said or typed in the next minute still counts (core.LATE_YES)
+            self.speak("I didn't catch a clear yes, so I haven't done it. If you meant yes, say or type yes now.",
+                       barge=False)
             return False
         finally:
             if getattr(self, "_typed_wanted", None) is not None:
