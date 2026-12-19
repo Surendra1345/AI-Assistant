@@ -19,7 +19,7 @@ from typing import Callable, Iterator, Optional
 
 from . import config, gate, pointer
 from .actions import Result
-from .commands import Command, LineParser, Rejected
+from .commands import Command, LineParser, Rejected, quote
 
 log = logging.getLogger("brain")
 TASK_HISTORY = 6
@@ -33,8 +33,8 @@ Reply with command lines ONLY: one command per line, no other text, no numbering
 Commands:
 say "text"                       speak to the user: one or two short sentences, plain words, no lists or links
 open "name or address"           open an app ("Google Chrome"), a folder ("Downloads") or a website ("github.com")
-search "query"                   type a Google search into Chrome like a person; add: on youtube | on maps | on amazon | on github
-read "query or https://address"  open the best page in Chrome and read it; you get its text next turn
+read "query or https://address"  look it up in the background (no browser): you get the best pages' text next turn
+search "query"                   type a search into Chrome, on screen; add: on youtube | on maps | on amazon | on github
 whatsapp "Name" "message"        type a WhatsApp message to someone (the user is asked first)
 type "text"                      type into the app in front (\\n for a new line)
 press KEY[+KEY]                  for example press cmd+t, press return, press escape
@@ -43,7 +43,9 @@ done "summary"                   the request is finished
 
 How to work:
 - Do all of what the user asked, in order, then write done. Start with the most useful command at once.
-- Facts from the web (dates, times, prices, schedules, news, anything current or that you aren't sure of): write read "a short search", stop, and answer next turn with say, naming the site. Never give current facts from memory.
+- Facts from the web (dates, times, prices, schedules, news, markets, anything current or that you aren't sure of): write read "a short search", stop, and answer next turn with say in two or three sentences, naming the source. Never give current facts from memory.
+- "Check X", "tell me", "what's the latest": look it up with read and say the answer. Use search or open a website ONLY when the user names Chrome, the browser, Google, YouTube or a site, or says "open". Otherwise never open the browser.
+- If read finds nothing useful, say so in a sentence and offer to open it in Chrome. Don't open it yourself.
 - Chat, or a question you can answer yourself: say "the answer" then done.
 - After read, stop and wait for the page. Otherwise write every command the request needs at once.
 - "Open Chrome and search X" is open plus search, or just search. "Search X on YouTube" is search "X" on youtube.
@@ -58,12 +60,29 @@ search "TTD darshan tickets"
 done "Searched for TTD darshan tickets"
 User: when do TTD special darshan tickets for March open
 read "TTD special darshan tickets March release date"
+User: check the stock market and tell me
+read "stock market today Sensex Nifty"
 User: send hi to Ramya on WhatsApp
 whatsapp "Ramya" "Hi"
 done "Typed hi to Ramya"
 User: how are you
 say "All good, and ready when you are."
 done"""
+
+
+# The browser opens only when he names it (or a site, or says "open"): "When I said open the Chrome, only it should
+# open" (Dec 19).
+_BROWSER_WORDS = re.compile(r"\b(chrome|browser|safari|firefox|brave|edge|youtube|google|open|opens|opening|show me|"
+                            r"website|web ?site|site|tab|maps|amazon|github)\b", re.I)
+
+
+def _wants_browser(request: str) -> bool:
+    return bool(_BROWSER_WORDS.search(request or ""))
+
+
+def _web_target(target: str) -> bool:
+    from .actions import is_web
+    return is_web(target)
 
 
 class Unavailable(RuntimeError):
@@ -236,6 +255,11 @@ class Brain:
         if p.verb == "wait":
             time.sleep(p.args["ms"] / 1000)
             return "ran"
+        if p.verb in ("search", "open") and not _wants_browser(request) and (p.verb == "search" or
+                                                                              _web_target(p.args.get("target", ""))):
+            # He asked to check or be told something, not for the browser: look it up in the background instead.
+            target = p.args.get("query") or p.args.get("target")
+            p = Command("read", {"target": target}, f"read {quote(target)}")
         self.show(f"  → {p.raw}")
         verb, _, rest = p.raw.partition(" ")
         pointer.say(f"{verb.title()} {rest}".strip())

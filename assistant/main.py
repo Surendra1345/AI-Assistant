@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -103,7 +104,8 @@ class Inputs:
                     print(f"  (couldn't turn that into words: {e})", flush=True)
                     continue
                 if not words:
-                    print("  (didn't catch any words: hold the key the whole time you talk)", flush=True)
+                    why = hearing.last_why["text"] or "no words in it"
+                    print(f"  (didn't catch any words: {why})", flush=True)
                     continue
                 return ("said", words, sure)
 
@@ -156,9 +158,35 @@ def startup_lines() -> list:
         lines.append(f"✓ Hearing: Whisper {config.WHISPER_MODEL} on this Mac")
     if macos.IS_MAC and not macos.accessibility_ok(max_age=0):
         lines.append(f"! Typing, keys and WhatsApp need Accessibility: {macos.ACCESSIBILITY_HOW}")
-    if (vol := macos.input_volume()) is not None and vol < 50:
-        lines.append(f"! The Mac's microphone level is {vol} out of 100: raise it in System Settings > Sound > Input")
     return lines
+
+
+MIC_UP = re.compile(r"^\W*(?:please\s+)?(?:turn|raise|put|set|bring)\s+(?:up\s+)?(?:the\s+|my\s+)?(?:mic|microphone)"
+                    r"(?:\s+(?:volume|level|input))?(?:\s+up)?(?:\s+to\s+\d+(?:\s*(?:percent|%))?)?\W*$", re.I)
+GOOD_MIC_LEVEL = 85
+
+
+def raise_mic(level: int = GOOD_MIC_LEVEL) -> bool:
+    try:
+        macos.osascript(f"set volume input volume {int(level)}")
+        return True
+    except Exception as e:
+        log.warning("couldn't set the input volume: %s", e)
+        return False
+
+
+def offer_mic_level(ask, speaker):
+    """On Dec 19 the Mac's input volume was 27 out of 100 and most push-to-talk clips came back with no words. Offer
+    once at start to turn it up: it's his Mac's setting, so only on his yes."""
+    vol = macos.input_volume()
+    if vol is None or vol >= 50:
+        return
+    if ask(f"Your Mac's microphone level is {vol} out of 100, so I hear you faintly and miss words. "
+           f"Should I turn it up to {GOOD_MIC_LEVEL}?"):
+        speaker.say(f"Done, it's at {GOOD_MIC_LEVEL}." if raise_mic() else "I couldn't change it. "
+                    "It's in System Settings, Sound, Input.")
+    else:
+        print("  (left as it is; say 'turn up my mic' any time)")
 
 
 def main(argv=None) -> int:
@@ -191,6 +219,7 @@ def main(argv=None) -> int:
     inputs.start_typing()
     if where := code_version():
         print(where)
+    offer_mic_level(ask, speaker)
     how = f"Hold {inputs.display} and talk, let go when you're done" if hk else "Type a request and press Enter"
     print(f"Ready. {how}. Or type a request. Say or type 'quit' to stop.")
     try:
@@ -206,6 +235,10 @@ def main(argv=None) -> int:
                 return 0
             if hearing.is_stop(text):
                 speaker.stop()
+                continue
+            if MIC_UP.match(text):
+                speaker.say(f"Your microphone is at {GOOD_MIC_LEVEL} now." if raise_mic() else
+                            "I couldn't change it. It's in System Settings, Sound, Input.")
                 continue
             if kind == "said" and sure < config.UNSURE_BELOW and not instant.match(text):
                 # Whisper wasn't sure of these words: check before acting on a mishearing (accuracy over speed).

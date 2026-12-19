@@ -59,7 +59,8 @@ PTT_KEY = os.environ.get("PTT_KEY", "")                     # e.g. "ctrl+shift+s
 STT = os.environ.get("STT", "groq" if GROQ_API_KEY else "local")
 # whisper-large-v3: the most accurate (accuracy over speed, as asked on Dec 19); whisper-large-v3-turbo is quicker.
 GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
-STT_HINTS = os.environ.get("STT_HINTS", "")                 # names to expect, comma separated: "Ramya, TTD, Tirumala"
+# Names and words to expect, comma separated, so Whisper spells them right. The defaults are what he talks about.
+STT_HINTS = os.environ.get("STT_HINTS", "AI models, ChatGPT, Claude, Gemini, stock market, Nifty, Sensex, TTD, Tirumala")
 # Below this sureness (Whisper's average log probability) Jarvis asks "Did you say ...?" before acting on it.
 UNSURE_BELOW = float(os.environ.get("UNSURE_BELOW", "-0.75"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")

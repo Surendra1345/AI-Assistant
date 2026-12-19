@@ -172,9 +172,77 @@ _SKIP = re.compile(r"(^|\.)(youtube\.com|youtu\.be|facebook\.com|instagram\.com|
                    r"pinterest\.com|linkedin\.com)$", re.I)
 
 
-def web_results(query: str, n: int = 6) -> list:
+_NEWSY = re.compile(r"\b(latest|news|today|todays|this week|this morning|update[sd]?|happening|current|right now|"
+                    r"headlines?|market|markets|stocks?|sensex|nifty|price|score|results?)\b", re.I)
+
+
+def _ddg_text(query: str, n: int) -> list:
     from ddgs import DDGS
-    return [r for r in (DDGS().text(query, max_results=n) or []) if str(r.get("href", "")).startswith("http")]
+    for backend in ("auto", "duckduckgo", "bing", "brave"):
+        try:
+            got = DDGS().text(query, max_results=n, backend=backend) or []
+        except TypeError:                                   # an older ddgs without backends
+            got = DDGS().text(query, max_results=n) or []
+        except Exception as e:
+            log.info("web search (%s) failed: %s", backend, e)
+            continue
+        got = [r for r in got if str(r.get("href", "")).startswith("http")]
+        if got:
+            return got
+    return []
+
+
+def _ddg_news(query: str, n: int) -> list:
+    from ddgs import DDGS
+    try:
+        got = DDGS().news(query, max_results=n) or []
+    except Exception as e:
+        log.info("news search failed: %s", e)
+        return []
+    return [{"title": r.get("title"), "href": r.get("url") or r.get("href"), "body": r.get("body"),
+             "source": r.get("source"), "date": r.get("date")} for r in got if str(r.get("url") or r.get("href") or "").startswith("http")]
+
+
+def _google_news(query: str, n: int) -> list:
+    """Google News' public RSS feed: headlines with their source and time, no key needed."""
+    import xml.etree.ElementTree as ET
+    import httpx
+    r = httpx.get("https://news.google.com/rss/search", timeout=15, follow_redirects=True,
+                  params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    r.raise_for_status()
+    out = []
+    for item in ET.fromstring(r.text).iter("item"):
+        source = item.find("source")
+        out.append({"title": (item.findtext("title") or "").strip(), "href": (item.findtext("link") or "").strip(),
+                    "body": "", "source": source.text if source is not None else "",
+                    "date": (item.findtext("pubDate") or "").strip()})
+        if len(out) >= n:
+            break
+    return out
+
+
+def web_results(query: str, n: int = 6) -> list:
+    """Search results, from the first search that gives any: DuckDuckGo's backends in turn, then news searches."""
+    got = _ddg_text(query, n)
+    if not got:
+        got = _ddg_news(query, n)
+    if not got:
+        try:
+            got = _google_news(query, n)
+        except Exception as e:
+            log.info("Google News failed: %s", e)
+    return got
+
+
+def news_results(query: str, n: int = 8) -> list:
+    """The latest headlines: a news search first, then Google News, then an ordinary search."""
+    got = _ddg_news(query, n)
+    if not got:
+        try:
+            got = _google_news(query, n)
+        except Exception as e:
+            log.info("Google News failed: %s", e)
+    return got or _ddg_text(query, n)
 
 
 def page_text(url: str, limit: int = 6000) -> str:
@@ -189,24 +257,48 @@ def page_text(url: str, limit: int = 6000) -> str:
     return text[:limit]
 
 
+def _listing(results: list) -> str:
+    rows = []
+    for r in results:
+        when = f", {r['date']}" if r.get("date") else ""
+        src = f" ({r['source']}{when})" if r.get("source") else (f" ({r['date']})" if r.get("date") else "")
+        body = f": {r['body']}" if r.get("body") else ""
+        rows.append(f"- {r.get('title')}{src}{body} [{_host(r.get('href') or '')}]")
+    return "\n".join(rows)
+
+
 def read(target: str) -> Result:
-    """Open the best page in the browser, where you can see it, and read it for the brain to answer from."""
+    """Look something up in the background (no browser, nothing on screen, as asked on Dec 19): search, read the best
+    pages, and hand their text to the brain to answer from. For news ("latest", "today", "market"), the latest
+    headlines with their sources and times come first."""
     target = " ".join(target.split())
-    results = []
+    pointer.say(f"Looking up {target}")
     if is_web(target):
-        pages = [web_address(target)]
+        results, pages = [], [web_address(target)]
     else:
+        newsy = bool(_NEWSY.search(target))
         try:
-            results = web_results(target)
+            results = news_results(target) if newsy else web_results(target)
         except Exception as e:
             return Result(False, f"The web search failed ({type(e).__name__}).", look=True)
         if not results:
-            return Result(False, f"No results for {target}.", look=True)
-        pages = [r["href"] for r in results if not _SKIP.search(_host(r["href"]))][:3] or [results[0]["href"]]
+            return Result(False, f"No results for {target}: the searches gave nothing back.", look=True)
+        pages = [r["href"] for r in results if r.get("href") and not _SKIP.search(_host(r["href"]))
+                 and _host(r["href"]) != "news.google.com"][:3]
+        if newsy:
+            # Headlines are an answer by themselves; the top article, if it reads, adds the detail.
+            text = ""
+            for url in pages[:2]:
+                try:
+                    text = page_text(url, limit=3500)
+                    if len(text.strip()) >= 200:
+                        break
+                except Exception:
+                    text = ""
+            detail = f"\nTop article ({url}):\n{text}" if text and len(text.strip()) >= 200 else ""
+            return Result(True, f"Latest headlines for {target}:\n{_listing(results)}{detail}", look=True)
     failed = []
     for url in pages:
-        if macos.IS_MAC and _run(["open", "-a", config.BROWSER_APP, url]).returncode == 0:
-            point_at_window(PROCESS_NAMES.get(config.BROWSER_APP, config.BROWSER_APP), f"Reading {_host(url)}", "page")
         try:
             text = page_text(url)
         except Exception as e:
@@ -215,13 +307,13 @@ def read(target: str) -> Result:
         if len(text.strip()) < 200:
             failed.append(f"{_host(url)} (almost no text)")
             continue
-        others = "\n".join(f"- {r.get('title')}: {r.get('href')} | {r.get('body')}" for r in results if r["href"] != url)
+        others = _listing([r for r in results if r.get("href") != url])
         note = f" Couldn't read: {', '.join(failed)}." if failed else ""
         return Result(True, f"Read {url}.{note}\nPage text:\n{text}" + (f"\nOther results:\n{others[:1500]}" if others else ""),
                       look=True)
-    snippets = "\n".join(f"- {r.get('title')}: {r.get('href')} | {r.get('body')}" for r in results)[:2500]
-    return Result(False, f"Couldn't read {', '.join(failed) or 'the page'}." +
-                  (f"\nSearch results:\n{snippets}" if snippets else ""), look=True)
+    listing = _listing(results)[:2500]
+    return Result(bool(listing), (f"Couldn't read the pages ({', '.join(failed)}), but the search results say:\n{listing}"
+                                  if listing else f"Couldn't read {', '.join(failed) or 'the page'}."), look=True)
 
 
 # ---------------------------------------------------------------- typing and keys in the app in front

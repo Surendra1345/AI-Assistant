@@ -99,6 +99,7 @@ def _run_main(monkeypatch, said, unsure_answer=None):
     monkeypatch.setattr(main.Brain, "run", lambda self, text, script=None: ran.append((text, script)) or "ok")
     monkeypatch.setattr(main, "make_ask", lambda inputs, speaker: (lambda q: ran.append(("asked", q)) or unsure_answer))
     monkeypatch.setattr(main.pointer, "warm", lambda: None)
+    monkeypatch.setattr(main, "offer_mic_level", lambda ask, speaker: None)
     assert main.main(["--type"]) == 0
     return ran
 
@@ -113,6 +114,24 @@ def test_an_unsure_hearing_is_checked_before_acting(monkeypatch):
     assert ran == [("asked", 'Did you say: "send high messages to Ramya"?')]
     ran = _run_main(monkeypatch, [("said", "send hi to Ramya", -1.2)], unsure_answer=True)
     assert ran[-1] == ("send hi to Ramya", None)
+
+
+def test_turn_up_my_mic(monkeypatch):
+    set_to = []
+    monkeypatch.setattr(main.macos, "osascript", lambda s, *a, **k: set_to.append(s) or "")
+    assert _run_main(monkeypatch, [("said", "turn up my mic", -0.1)]) == []
+    assert set_to == ["set volume input volume 85"]
+
+
+@pytest.mark.parametrize("vol, answer, changed", [(27, True, True), (27, False, False), (80, True, False), (None, True, False)])
+def test_a_low_mic_level_is_offered_once_at_start(monkeypatch, vol, answer, changed):
+    monkeypatch.setattr(main.macos, "input_volume", lambda: vol)
+    set_to, asked = [], []
+    monkeypatch.setattr(main.macos, "osascript", lambda s, *a, **k: set_to.append(s) or "")
+    main.offer_mic_level(lambda q: asked.append(q) or answer, Speaker(enabled=False))
+    assert bool(set_to) is changed and bool(asked) is (vol == 27)
+    if asked:
+        assert "27 out of 100" in asked[0]
 
 
 def test_stop_is_not_a_request(monkeypatch):
