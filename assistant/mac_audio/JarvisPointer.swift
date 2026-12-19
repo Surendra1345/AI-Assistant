@@ -24,7 +24,6 @@ func say(_ line: String) {
     fflush(stdout)
 }
 
-@MainActor
 final class Overlay {
     let panel: NSPanel
     let root: CALayer

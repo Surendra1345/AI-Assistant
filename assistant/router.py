@@ -38,7 +38,10 @@ _SYS = [(re.compile(r"^\W*(?:mute|mute (?:the )?(?:mac|sound|audio|volume))\W*$"
         (re.compile(r"^\W*unmute(?: (?:the )?(?:mac|sound|audio))?\W*$", re.I), "unmute"),
         (re.compile(r"^\W*(?:turn (?:on )?dark mode(?: on)?|dark mode on|switch to dark mode)\W*$", re.I), "dark_mode_on"),
         (re.compile(r"^\W*(?:turn (?:off )?dark mode(?: off)?|dark mode off|light mode|switch to light mode)\W*$", re.I), "dark_mode_off"),
-        (re.compile(r"^\W*lock (?:the |my )?(?:screen|mac|laptop|computer)\W*$", re.I), "lock_screen")]
+        (re.compile(r"^\W*lock (?:the |my )?(?:screen|mac|laptop|computer)\W*$", re.I), "lock_screen"),
+        # The Mac's input volume at 27 out of 100 was why Jarvis heard him faintly (Dec 19): one sentence fixes it.
+        (re.compile(r"^\W*(?:please\s+)?(?:turn|raise|put|set|bring)\s+(?:up\s+)?(?:the\s+|my\s+)?(?:mic|microphone)"
+                    r"(?:\s+(?:volume|level|input))?(?:\s+up)?(?:\s+to\s+90(?:\s*(?:percent|%))?)?\W*$", re.I), "mic_up")]
 _SCREENSHOT = re.compile(r"^\W*(?:take|grab|capture)\s+(?:a\s+)?screen\s?shot\W*$", re.I)
 _STATUS = re.compile(r"^\W*(?:(?:how much|what'?s (?:the|my))\s+battery(?:\s+(?:left|percentage|do i have))?|battery(?:\s+percentage)?)\W*$", re.I)
 _DONE = re.compile(r"^\W*mark\s+(?:to-?do\s+)?#?(\d+)\s+(?:as\s+)?done\W*$", re.I)

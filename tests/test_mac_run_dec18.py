@@ -61,7 +61,7 @@ def test_a_yes_given_with_push_to_talk_is_the_answer(monkeypatch):
     v._audio = lambda: NS(InputStream=lambda **kw: _Stream([0.0004] * 400, press))
     heard = {}
 
-    def transcribe(audio, prompt=None, fast=False):
+    def transcribe(audio, prompt=None, fast=False, held=False):
         heard["prompt"] = prompt
         return "Yes, send it.", -0.2
     monkeypatch.setattr(v, "transcribe", transcribe)
@@ -201,7 +201,7 @@ def test_the_level_is_the_voice_not_the_pauses(monkeypatch):
 def test_push_to_talk_gives_no_faint_tip(monkeypatch, capsys):
     v = _voice(monkeypatch, [0.0005] * 30)
     monkeypatch.setattr(v, "record_held", lambda **k: np.full(16000, 0.0005, dtype="float32"))
-    monkeypatch.setattr(v, "transcribe", lambda a, prompt=None, fast=False: ("what's the time", -0.2))
+    monkeypatch.setattr(v, "transcribe", lambda a, prompt=None, fast=False, held=False: ("what's the time", -0.2))
     v.last_level = 0.0004
     v._ptt_pressed_at = time.time()
     assert v._listen_ptt() == "what's the time"

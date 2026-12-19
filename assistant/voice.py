@@ -56,6 +56,16 @@ def looks_repeated(text: str, min_times: int = 2) -> bool:
         return False
     return len(parts) >= max(min_times, 4) or (len(parts[0].split()) >= 3 and len(parts) >= min_times)
 
+def collapse_repeats(text: str) -> str:
+    """One copy of a phrase Whisper wrote out several times ("Open Chrome. Open Chrome. Open Chrome." -> "Open
+    Chrome."), for push to talk, where holding the shortcut already says someone was talking. Anything else as is."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?,])\s+", (text or "").strip()) if p.strip()]
+    if len(parts) < 2 or len({_norm_words(p) for p in parts}) != 1 or not _norm_words(parts[0]):
+        return text
+    first = parts[0].rstrip(",")
+    return first if first[-1:] in ".!?" else first + "."
+
+
 class Voice:
     def __init__(self):
         self._stt = None
@@ -453,8 +463,8 @@ class Voice:
                     f"closer to the Mac and face it, or {ptt}. 'python -m assistant.micdiag' measures your voice and "
                     f"checks whether something is turning the microphone down")
         now = f" (it's at {vol} out of 100)" if vol is not None else ""
-        return ("your Mac's microphone level is probably low: raise System Settings > Sound > Input > Input volume"
-                f"{now} to about 90, or speak a little closer, or {ptt}")
+        return ("your Mac's microphone level is probably low: say \"turn up my mic\" and I'll set it to 90, or raise "
+                f"System Settings > Sound > Input > Input volume{now} yourself, or speak a little closer, or {ptt}")
 
     def note_faint(self):
         """Once a run: words came through, but your voice reached the mic at a fraction of the usual level, so the
@@ -495,28 +505,33 @@ class Voice:
         return result.astype("float32")
 
     @staticmethod
-    def level_up(audio):
-        """A quiet mic, turned up (up to 30x) so the speech model gets a healthy signal.
+    def level_up(audio, most: float = 30.0):
+        """A quiet mic, turned up (up to `most` times) so the speech model gets a healthy signal.
         8x wasn't enough with the Mac's input volume turned down: a voice peaking at 0.01 still reached Whisper at
         0.08 and its speech detector threw the whole recording away as silence."""
         import numpy as np
         peak = float(np.abs(audio).max()) if len(audio) else 0.0
         if 0 < peak < 0.5:
-            return np.clip(audio * min(0.7 / peak, 30.0), -1.0, 1.0).astype("float32")
+            return np.clip(audio * min(0.7 / peak, most), -1.0, 1.0).astype("float32")
         return audio
 
-    def transcribe(self, audio, prompt=None, fast: bool = False) -> tuple[str, float]:
+    def transcribe(self, audio, prompt=None, fast: bool = False, held: bool = False) -> tuple[str, float]:
         """Transcribe audio. Return (text, confidence) where confidence is -9 (silent) to 1 (perfect).
-        fast: a single guess per word (checking whether you talked over it has to be quick)."""
+        fast: a single guess per word (checking whether you talked over it has to be quick).
+        held: recorded with push to talk, so someone was talking: turned up further on a quiet mic (input volume 27
+        on Dec 19), and a phrase Whisper wrote out over and over is kept once instead of thrown away as a glitch."""
         if len(audio) < 1600:
             return "", -9.0
         import numpy as np
 
         peak = float(np.abs(audio).max())
-        audio = self.level_up(audio)
+        audio = self.level_up(audio, most=80.0 if held else 30.0)
         if self.stt_engine == "parakeet":
             heard = self._transcribe_parakeet(audio, prompt)
             if heard is not None:
+                if held and heard[0]:
+                    self.last_doubtful = False
+                    return collapse_repeats(heard[0]), heard[1]
                 return heard
         kw = dict(language=config.WHISPER_LANGUAGE, vad_filter=True, beam_size=1 if fast else config.WHISPER_BEAM, initial_prompt=prompt,
                   condition_on_previous_text=False)
@@ -527,11 +542,15 @@ class Voice:
                 raise
             self._use_cpu("the Apple GPU backend raised an error")   # GPU hiccup: fall back to cpu for good
             segments = list(self._stt.transcribe(audio, **kw)[0])
-        if not segments and not fast and self.last_rms >= 1.5 * max(self.last_noise, 0.0003):
+        if not segments and not fast and (held or self.last_rms >= 1.5 * max(self.last_noise, 0.0003)):
             # The speech detector removed everything, but the recording was clearly above the room: a soft or
             # distant voice. Let Whisper itself judge it once; _keep() still drops noise and its made-up words.
             segments = list(self._stt.transcribe(audio, **dict(kw, vad_filter=False))[0])
         good = self._keep(segments)
+        if not good and held:
+            # Push to talk: Whisper looping on one phrase ("Open Chrome. Open Chrome. ...") is thrown out as a glitch
+            # by its compression check, though the phrase is usually what was said. Keep sure, speech-like ones.
+            good = [s for s in segments if s.no_speech_prob < 0.7 and s.avg_logprob > -1.4]
         if not good and getattr(self, "_stt_dev", "cpu") == "mps" and peak >= 0.02:
             # Clear sound, no words: the experimental GPU backend sometimes does this. Check on the CPU once;
             # if the CPU hears words, use the CPU from now on.
@@ -545,6 +564,8 @@ class Voice:
         if text and prompt and _norm_words(text) and _norm_words(text) in _norm_words(prompt):
             # Whisper sometimes "hears" its own hint words on a breath or a click: that's nothing you said.
             good, text = [], ""
+        if held and text:
+            text = collapse_repeats(text)
         self.last_doubtful = bool(text) and looks_repeated(text)
         self.last_drop = "" if text else self._why_no_words(segments)
         return text, self.last_conf
@@ -809,7 +830,7 @@ class Voice:
         if len(audio) < int(0.6 * 16000):            # held for less than about a third of a second
             print(f"(that was too short to hear anything: hold {self.ptt_display} for as long as you're talking)")
             return ""
-        text, conf = self.transcribe(audio, prompt=prompt or hints_prompt())
+        text, conf = self.transcribe(audio, prompt=prompt or hints_prompt(), held=True)
         self.last_conf = conf
         if not text:
             self._noise_at = 0.0
