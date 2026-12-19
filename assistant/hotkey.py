@@ -1,17 +1,13 @@
 """Push to talk: hold one keyboard shortcut (Control+Space unless PTT_KEY says otherwise) and talk; let go and
-Jarvis answers. No wake word, and no guessing when you started or stopped talking, so a quiet microphone or a
-noisy room can't cut you off or make Jarvis miss the start.
+Jarvis answers. No wake word, and no guessing when you started or stopped talking.
 
-    PUSH_TO_TALK=on      hold the shortcut OR say the wake word (both work; the default)
-    PUSH_TO_TALK=only    the microphone is only open while you hold the shortcut
-    PUSH_TO_TALK=off     wake word only
     PTT_KEY=ctrl+space   any key plus modifiers: ctrl, option (alt), shift, cmd. e.g. option+space, f5, cmd+shift+j
                          Left empty: Control+Space, or Control+Shift+Space when macOS uses Control+Space to switch
                          the keyboard language on this Mac (as Freefall does).
 
 On a Mac the shortcut is watched by a small helper (mac_audio/JarvisHotkey.swift, built with Apple's swiftc the
-first time, like the echo cancelling helper). It uses macOS's own hotkey registration, which only ever sees this
-one shortcut: no Accessibility or Input Monitoring permission is needed, and it can't see anything else you type.
+first time). It uses macOS's own hotkey registration, which only ever sees this one shortcut: no Accessibility or
+Input Monitoring permission is needed, and it can't see anything else you type.
 
     python -m assistant --ptt-test     shows "pressed" / "released" as you use the shortcut, to check it works
 """
