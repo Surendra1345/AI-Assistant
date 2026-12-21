@@ -256,3 +256,43 @@ def test_nobody_answering_is_unavailable(models):
     httpx.stream = refuse
     with pytest.raises(Unavailable):
         list(brain.stream_chat([]))
+
+
+
+def test_a_failed_send_is_never_reported_as_sent():
+    # Dec 21: the WhatsApp step failed and Jarvis still said "Sent hi mrs to Ramya" from the model's done line.
+    b, log, chat = make('whatsapp "Ramya" "hi mrs"\ndone "Sent hi mrs to Ramya"\n', 'done\n',
+                        results={"whatsapp": Result(False, "WhatsApp didn't do what I expected, so nothing was sent.")},
+                        answers=[True])
+    b.run("send hi mrs to Ramya")
+    said = [e[1] for e in log.events if e[0] == "say"]
+    assert not any("Sent" in s for s in said)
+    assert said == ["That didn't work: WhatsApp didn't do what I expected, so nothing was sent."]
+    assert "Never say it worked" in chat.seen[1][-1]["content"]
+
+
+def test_nothing_after_a_failed_step_runs_or_is_said():
+    b, log, chat = make('open "Fooapp"\nsay "Opened it."\ntype "x"\n', 'say "Fooapp isn\'t installed."\ndone\n',
+                        results={"open": Result(False, "There's no app called Fooapp on this Mac.")})
+    b.run("open fooapp and type x")
+    assert ("run", 'type "x"') not in log.events and ("say", "Opened it.") not in log.events
+    assert ("say", "Fooapp isn't installed.") in log.events
+
+
+def test_a_retry_that_works_is_said_after_the_failure():
+    b, log, _ = make('open "Chrome"\n', 'open "Safari"\ndone "Opened Safari"\n',
+                     results={"open": Result(False, "There's no app called Chrome on this Mac.")})
+    calls = []
+    b.execute = lambda c: calls.append(c) or (Result(False, "There's no app called Chrome on this Mac.")
+                                              if len(calls) == 1 else Result(True, "Opened Safari."))
+    b.run("open chrome")
+    said = [e[1] for e in log.events if e[0] == "say"]
+    assert said == ["There's no app called Chrome on this Mac.", "Opened Safari"]
+
+
+def test_the_named_browser_goes_with_the_search():
+    b, log, _ = make(results={})
+    got = []
+    b.execute = lambda c: got.append(c) or Result(True, "Searched for Nifty in Safari.")
+    b.run("Open Safari and search for Nifty", script='search "Nifty"\ndone\n')
+    assert got[0].args["browser"] == "Safari"

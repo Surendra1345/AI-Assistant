@@ -8,7 +8,13 @@ def _c(line):
 
 def test_a_whatsapp_asks_first_naming_who_and_what():
     v = gate.check(_c('whatsapp "Ramya" "Hi"'), "send hi to Ramya")
-    assert v.action == "confirm" and 'Ramya: "Hi"' in v.question
+    assert v.action == "confirm" and v.question == 'Type "Hi" to Ramya in WhatsApp? You press Enter to send it.'
+
+
+def test_with_auto_send_the_question_says_send(monkeypatch):
+    from assistant import config
+    monkeypatch.setattr(config, "WHATSAPP_AUTO_SEND", True)
+    assert gate.check(_c('whatsapp "Ramya" "Hi"'), "send hi to Ramya").question == 'Send "Hi" to Ramya on WhatsApp?'
 
 
 def test_a_whatsapp_to_someone_not_in_this_request_is_refused():

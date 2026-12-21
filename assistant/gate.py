@@ -71,7 +71,11 @@ def check(cmd: Command, request: str, front_app: Callable[[], str] = _front_app,
         to, text = cmd.args["to"], cmd.args["text"]
         if not _named(to, request):
             return Verdict("deny", reason=f"you didn't ask to message {to} just now")
-        return Verdict("confirm", question=f'WhatsApp {to}: "{text}". Should I?')
+        from . import config
+        if config.WHATSAPP_AUTO_SEND:
+            return Verdict("confirm", question=f'Send "{text}" to {to} on WhatsApp?')
+        # Jarvis types it and you press Enter (Dec 21: "Yes, send it" expected a send that this setting leaves to you).
+        return Verdict("confirm", question=f'Type "{text}" to {to} in WhatsApp? You press Enter to send it.')
     if cmd.verb == "type":
         if "\n" in cmd.args["text"]:
             return Verdict("confirm", question=f'Type this, with Return in it (that can send it): '

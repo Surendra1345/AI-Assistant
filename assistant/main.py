@@ -44,9 +44,9 @@ def execute(cmd: Command) -> actions.Result:
             return actions.Result(False, "Screen control isn't set up.")
         return SCREEN["brain"].run(a["task"], a.get("request") or a["task"])
     if cmd.verb == "open":
-        return actions.open_target(a["target"])
+        return actions.open_target(a["target"], a.get("browser"))
     if cmd.verb == "search":
-        return actions.search(a["query"], a.get("site", "google"))
+        return actions.search(a["query"], a.get("site", "google"), a.get("browser"))
     if cmd.verb == "read":
         return actions.read(a["target"])
     if cmd.verb == "whatsapp":
