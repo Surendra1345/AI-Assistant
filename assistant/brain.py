@@ -212,17 +212,21 @@ class Brain:
         st = {"said": False, "halt": False, "last": "", "fail": "", "outcome": [], "heard": request if heard is None else heard}
         for _turn in range(max(1, config.MAX_TURNS)):
             parser, written, looked, finished, ran = LineParser(), [], [], None, 0
-            st["read"] = False
+            st["read"] = st["turn_failed"] = False
             try:
                 for piece in chat(messages):
                     written.append(piece)
                     for p in parser.feed(piece):
+                        if st["turn_failed"]:
+                            break                       # a step failed: nothing after it runs or is said this turn
                         r = self._one(p, request, looked, st)
                         ran += r is not None
                         finished = r[1] if isinstance(r, tuple) else finished
-                    if self._stopped():
+                    if self._stopped() or st["turn_failed"]:
                         break
-                for p in parser.flush():
+                for p in ([] if st["turn_failed"] else parser.flush()):
+                    if st["turn_failed"]:
+                        break
                     r = self._one(p, request, looked, st)
                     ran += r is not None
                     finished = r[1] if isinstance(r, tuple) else finished
@@ -238,18 +242,30 @@ class Brain:
             if self._stopped():
                 st["outcome"].append("stopped by the user")
                 break
+            if finished:
+                st["finished"] = finished
             if st["halt"] or not looked or script is not None or (finished is not None and not st["read"]):
-                if finished and not st["said"]:
+                if finished and not st["said"] and not st["fail"]:
                     self.speaker.say(finished)
                     st["said"] = True
                 break
             messages.append({"role": "assistant", "content": "".join(written)})
+            failed = ("\nA command failed, so the commands after it did not run. Say plainly in one sentence that it "
+                      "didn't work and why. Never say it worked." if st["turn_failed"] else "")
             messages.append({"role": "user", "content": "Results of your commands:\n" + _fence("\n\n".join(looked))
+                             + failed
                              + "\nContinue: answer with say (name the site), act if the request needs more, then done."})
         else:
             st["outcome"].append("stopped after the most turns allowed")
-        if not st["said"]:
-            self.speaker.say(st["fail"] or st["last"] or "Done.")
+        if st["fail"] and not st.get("said_after_fail") and not st["halt"]:
+            # Something failed and nothing has been said since: say what failed, never a summary that it worked
+            # (Dec 21: a WhatsApp send failed and Jarvis still said "Sent hi to Ramya").
+            self.speaker.say(f"That didn't work: {st['fail'].rstrip('.')}." if not st["fail"].startswith("There")
+                             else st["fail"])
+            if st.get("recovered") and st.get("finished"):
+                self.speaker.say(st["finished"])          # it tried another way and that worked
+        elif not st["said"]:
+            self.speaker.say(st["last"] or "Done.")
         result = "; ".join(st["outcome"]) or "answered"
         self.history.append((time.time(), request, result))
         return result
@@ -268,6 +284,8 @@ class Brain:
         if p.verb == "say":
             self.speaker.say(p.args["text"])
             st["said"] = True
+            if st["fail"]:
+                st["said_after_fail"] = True
             return "said"
         if p.verb == "done":
             return ("done", p.args.get("text", ""))
@@ -279,6 +297,11 @@ class Brain:
             # He asked to check or be told something, not for the browser: look it up in the background instead.
             target = p.args.get("query") or p.args.get("target")
             p = Command("read", {"target": target}, f"read {quote(target)}")
+        if p.verb in ("search", "open") and "browser" not in p.args:
+            # The browser he named ("open Safari and search Nifty" searched in Chrome on Dec 21).
+            named = actions.browser_named(st["heard"])
+            if named:
+                p.args["browser"] = named
         self.show(f"  → {p.raw}")
         verb, _, rest = p.raw.partition(" ")
         pointer.say(f"{verb.title()} {rest}".strip())
@@ -303,8 +326,12 @@ class Brain:
         first = res.text.splitlines()[0][:200] if res.text else ""
         if not res.ok:
             self.show(f"    ✗ {first}")
-            st["fail"] = st["fail"] or first
+            st["fail"] = first
+            st["said_after_fail"] = False
+            st["turn_failed"] = True
         st["outcome"].append(f"{p.raw}: {first}")
+        if res.ok and st["fail"]:
+            st["recovered"] = True
         if res.ok and not res.look:
             st["last"] = first
         if res.look or not res.ok:

@@ -8,6 +8,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 from urllib.parse import quote_plus, urlsplit
 
 from . import config, macos, mouse, pointer
@@ -55,27 +56,92 @@ def web_address(target: str) -> str:
     return t if t.lower().startswith(("http://", "https://")) else "https://" + t
 
 
+# ---------------------------------------------------------------- apps and browsers
+
+# What people call an app, to the name macOS knows it by ("open Chrome" failed on Dec 21: the app is Google Chrome).
+APP_NAMES = {"chrome": "Google Chrome", "google chrome": "Google Chrome", "google": "Google Chrome",
+             "safari": "Safari", "firefox": "Firefox", "brave": "Brave Browser", "edge": "Microsoft Edge",
+             "microsoft edge": "Microsoft Edge", "arc": "Arc", "vs code": "Visual Studio Code",
+             "vscode": "Visual Studio Code", "code": "Visual Studio Code", "settings": "System Settings",
+             "system preferences": "System Settings", "app store": "App Store", "whatsapp": "WhatsApp",
+             "word": "Microsoft Word", "excel": "Microsoft Excel", "powerpoint": "Microsoft PowerPoint",
+             "teams": "Microsoft Teams", "outlook": "Microsoft Outlook", "files": "Finder", "finder": "Finder"}
+_BROWSER_WORDS = re.compile(r"\b(google chrome|chrome|safari|firefox|brave|microsoft edge|edge|arc)\b", re.I)
+
+
+def app_name(name: str) -> str:
+    n = re.sub(r"(?i)\s+(?:app|application|browser)$", "", " ".join(str(name).split())).strip()
+    return APP_NAMES.get(n.lower(), n)
+
+
+def browser_named(text: str) -> Optional[str]:
+    """The browser named in what he said ("open Safari and search Nifty" -> "Safari"), or None."""
+    m = _BROWSER_WORDS.search(text or "")
+    return APP_NAMES[m.group(1).lower()] if m else None
+
+
+def installed(app: str) -> bool:
+    if not macos.IS_MAC:
+        return False
+    try:
+        return _run(["open", "-Ra", app], timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+def _find_app(name: str) -> Optional[str]:
+    """An installed app whose name contains `name` ("Telegram" finds "Telegram Desktop"), via Spotlight."""
+    word = re.sub(r"[^A-Za-z0-9 .+&-]", "", name).strip()
+    if len(word) < 2 or not macos.IS_MAC:
+        return None
+    try:
+        out = _run(["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemDisplayName == "
+                              f"'*{word}*'cd"], timeout=10).stdout
+    except Exception:
+        return None
+    names = sorted({Path(line.strip()).stem for line in out.splitlines()
+                    if line.strip().endswith(".app") and "/Library/" not in line}, key=len)
+    return names[0] if names else None
+
+
+def pick_browser(named: Optional[str] = None) -> tuple:
+    """(the browser to use, or None for the Mac's default browser; a note when it isn't the one he named)."""
+    if named:
+        if installed(named):
+            return named, ""
+        fallback = config.BROWSER_APP if config.BROWSER_APP != named and installed(config.BROWSER_APP) else None
+        if fallback is None and named != "Safari" and installed("Safari"):
+            fallback = "Safari"
+        return fallback, f"{named} isn't installed, so I used {fallback or 'your default browser'}. "
+    if installed(config.BROWSER_APP):
+        return config.BROWSER_APP, ""
+    return (("Safari", "") if installed("Safari") else (None, ""))
+
+
 # ---------------------------------------------------------------- open
 
-def open_target(target: str) -> Result:
+def open_target(target: str, browser: Optional[str] = None) -> Result:
     target = " ".join(target.split()).rstrip(".")
     if is_web(target):
         url = web_address(target)
-        r = _run(["open", "-a", config.BROWSER_APP, url])
-        if r.returncode != 0:
-            r = _run(["open", url])
-        if r.returncode != 0:
+        app, note = pick_browser(browser)
+        if app is not None and _run(["open", "-a", app, url]).returncode == 0:
+            point_at_window(PROCESS_NAMES.get(app, app), f"Opened {_host(url)}", "page")
+            return Result(True, f"{note}Opened {_host(url)} in {app}.")
+        if _run(["open", url]).returncode != 0:
             return Result(False, f"Couldn't open {url}.")
-        point_at_window(PROCESS_NAMES.get(config.BROWSER_APP, config.BROWSER_APP), f"Opened {_host(url)}", "page")
-        return Result(True, f"Opened {url}.")
+        return Result(True, f"{note}Opened {_host(url)} in your default browser.")
     folder = _FOLDERS.get(re.sub(r"(?i)^(?:the|my)\s+|\s+folder$", "", target).lower())
     if folder:
         path = str(Path(folder).expanduser())
         return Result(_run(["open", path]).returncode == 0, f"Opened {path}.")
-    name = re.sub(r"(?i)\s+app$", "", target)
+    name = app_name(target)
     r = _run(["open", "-a", name])
     if r.returncode != 0:
-        return Result(False, f"There's no app called {name} on this Mac.")
+        found = _find_app(name)
+        if found is None or _run(["open", "-a", found]).returncode != 0:
+            return Result(False, f"There's no app called {name} on this Mac.")
+        name = found
     point_at_window(name, f"Opened {name}", "center", wait=0.6)
     return Result(True, f"Opened {name}.")
 
@@ -94,8 +160,8 @@ _FRONT_THEN = """on run argv
   set want to item 1 of argv
   set what to item 2 of argv
   tell application "System Events"
-    set front to name of first process whose frontmost is true
-    if front is not want then return "moved:" & front
+    set nowFront to name of first process whose frontmost is true
+    if nowFront is not want then return "moved:" & nowFront
     if what is "newtab" then
       keystroke "t" using command down
     else if what is "return" then
@@ -151,19 +217,22 @@ def type_in_browser(app: str, query: str) -> bool:
     return press("return")
 
 
-def search(query: str, site: str = "google") -> Result:
+def search(query: str, site: str = "google", browser: Optional[str] = None) -> Result:
+    """Search in the browser he named (or the usual one). The reply names the browser that was really used."""
     query = " ".join(query.split())
     if not query:
         return Result(False, "Nothing to search for.")
-    app = config.BROWSER_APP
-    if site == "google" and type_in_browser(app, query):
+    app, note = pick_browser(browser)
+    if app is not None and site == "google" and type_in_browser(app, query):
         pointer.say(f"Searching Google for {query}")
-        return Result(True, f"Searched Google for {query} in {app}.")
+        return Result(True, f"{note}Searched Google for {query} in {app}.")
     url = SEARCH_SITES.get(site, SEARCH_SITES["google"]).format(q=quote_plus(query))
-    if _run(["open", "-a", app, url]).returncode != 0 and _run(["open", url]).returncode != 0:
-        return Result(False, f"Couldn't open a browser to search for {query}.")
     where = "" if site == "google" else f" on {site.title()}"
-    return Result(True, f"Searched{where} for {query} in {app}.")
+    if app is not None and _run(["open", "-a", app, url]).returncode == 0:
+        return Result(True, f"{note}Searched{where} for {query} in {app}.")
+    if _run(["open", url]).returncode != 0:
+        return Result(False, f"Couldn't open a browser to search for {query}.")
+    return Result(True, f"{note}Searched{where} for {query} in your default browser.")
 
 
 # ---------------------------------------------------------------- reading a page to answer from it
@@ -426,14 +495,17 @@ def mouse_step(verb: str, args: dict) -> Result:
 # ---------------------------------------------------------------- WhatsApp
 
 # Cmd+F puts the cursor in WhatsApp's search box; the name and the message come in through argv, so neither can turn
-# into script. Down then Return opens the top match, and the message is typed into its chat box.
+# into script. The front app is read into a variable first: `if name of first process whose frontmost is true is not
+# "WhatsApp"` reads as `whose frontmost is (true is not "WhatsApp")` and failed every time (Dec 21, error -1700).
+# Down then Return opens the top match, and the message is typed into its chat box.
 _WHATSAPP = """on run argv
   set who to item 1 of argv
   set msg to item 2 of argv
   tell application "WhatsApp" to activate
   delay 0.8
   tell application "System Events"
-    if name of first process whose frontmost is true is not "WhatsApp" then return "not-front"
+    set nowFront to name of first process whose frontmost is true
+    if nowFront is not "WhatsApp" then return "not-front"
     tell process "WhatsApp"
       keystroke "f" using command down
       delay 0.4
@@ -445,7 +517,10 @@ _WHATSAPP = """on run argv
       delay 0.3
       key code 36
       delay 1.2
-      if name of first process whose frontmost is true is not "WhatsApp" then return "not-front"
+    end tell
+    set nowFront to name of first process whose frontmost is true
+    if nowFront is not "WhatsApp" then return "not-front"
+    tell process "WhatsApp"
       keystroke msg
     end tell
   end tell
@@ -461,12 +536,19 @@ def whatsapp(to: str, text: str) -> Result:
     if _run(["open", "-a", "WhatsApp"]).returncode != 0:
         return Result(False, "WhatsApp isn't installed on this Mac.")
     pointer.point_at("WhatsApp", f"Finding {to} in WhatsApp", aim="center", settle=0)
-    out = macos.osascript(_WHATSAPP, to, text, timeout=30)
+    try:
+        out = macos.osascript(_WHATSAPP, to, text, timeout=30)
+    except Exception as e:
+        log.warning("whatsapp script failed: %s", e)
+        return Result(False, f"WhatsApp didn't do what I expected, so nothing was sent to {to}.")
     if out == "not-front":
         return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything.")
     if config.WHATSAPP_AUTO_SEND:
         pointer.point_at("WhatsApp", f"Sending to {to}", aim="bottom", press=True)
-        macos.osascript('tell application "System Events" to tell process "WhatsApp" to key code 36')
+        try:
+            macos.osascript('tell application "System Events" to tell process "WhatsApp" to key code 36')
+        except Exception:
+            return Result(False, f"I typed the message to {to} but couldn't press Enter, so it isn't sent.")
         return Result(True, f"Sent the WhatsApp message to {to}'s chat (the top match for {to}).")
     pointer.point_at("WhatsApp", "Check it's the right chat, then press Enter", aim="bottom", settle=0)
     return Result(True, f"Typed the message in {to}'s chat in WhatsApp. Check it's the right chat, then press Enter "

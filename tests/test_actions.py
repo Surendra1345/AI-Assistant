@@ -19,8 +19,8 @@ def ran(monkeypatch):
 
 def test_open_an_app_a_site_and_a_folder(ran):
     assert actions.open_target("Notes").ok and ran[-1] == ["open", "-a", "Notes"]
-    assert actions.open_target("github.com.").text == "Opened https://github.com."
-    assert ran[-1] == ["open", "-a", config.BROWSER_APP, "https://github.com"]
+    assert actions.open_target("github.com.").text == "Opened github.com in your default browser."
+    assert ran[-1] == ["open", "https://github.com"]
     assert actions.open_target("the downloads folder").ok and ran[-1][1].endswith("Downloads")
     r = actions.open_target("Fooapp")
     assert not r.ok and "no app called Fooapp" in r.text
@@ -178,3 +178,55 @@ def test_whatsapp_auto_send_presses_enter(monkeypatch, ran):
     scripts = []
     monkeypatch.setattr(macos, "osascript", lambda s, *a, **k: scripts.append(s) or "typed")
     assert "Sent" in actions.whatsapp("Ramya", "Hi").text and "key code 36" in scripts[-1]
+
+
+# ---------------------------------------------------------------- Dec 21 run: Chrome, Safari, WhatsApp
+
+@pytest.fixture
+def mac_with(monkeypatch, ran):
+    """A Mac with these browsers installed."""
+    def make(*apps):
+        monkeypatch.setattr(macos, "IS_MAC", True)
+        monkeypatch.setattr(actions, "installed", lambda app: app in apps)
+        monkeypatch.setattr(actions, "type_in_browser", lambda app, q: False)
+        return ran
+    return make
+
+
+def test_chrome_means_google_chrome(ran):
+    assert actions.app_name("Chrome") == "Google Chrome"
+    assert actions.app_name("chrome browser") == "Google Chrome"
+    actions.open_target("Chrome")
+    assert ran[-1] == ["open", "-a", "Google Chrome"]
+
+
+def test_search_uses_the_browser_he_names(mac_with):
+    ran = mac_with("Safari", "Google Chrome")
+    r = actions.search("Nifty", browser=actions.browser_named("Open Safari and search for Nifty"))
+    assert ran[-1][:3] == ["open", "-a", "Safari"] and r.text == "Searched for Nifty in Safari."
+
+
+def test_the_reply_names_the_browser_really_used(mac_with):
+    ran = mac_with("Safari")                                    # no Chrome on this Mac
+    assert actions.search("Nifty").text == "Searched for Nifty in Safari."
+    r = actions.search("Nifty", browser="Google Chrome")
+    assert r.text.startswith("Google Chrome isn't installed, so I used Safari.")
+    ran = mac_with()
+    assert actions.search("Nifty").text == "Searched for Nifty in your default browser."
+
+
+def test_whatsapp_script_reads_the_front_app_into_a_variable_first():
+    # `if name of first process whose frontmost is true is not "WhatsApp"` failed with error -1700 on Dec 21.
+    assert "whose frontmost is true is not" not in actions._WHATSAPP
+    assert "set front to" not in actions._FRONT_THEN          # `front` is an AppleScript word
+
+
+def test_a_failed_whatsapp_script_says_nothing_was_sent(monkeypatch, ran):
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
+
+    def boom(*a, **k):
+        raise RuntimeError("execution error: -1700")
+    monkeypatch.setattr(macos, "osascript", boom)
+    r = actions.whatsapp("Ramya", "hi")
+    assert not r.ok and "nothing was sent" in r.text
