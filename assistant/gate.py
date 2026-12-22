@@ -71,6 +71,8 @@ def check(cmd: Command, request: str, front_app: Callable[[], str] = _front_app,
         to, text = cmd.args["to"], cmd.args["text"]
         if not _named(to, request):
             return Verdict("deny", reason=f"you didn't ask to message {to} just now")
+        if not text:
+            return Verdict("allow")                     # only opens the chat: nothing is typed or sent
         from . import config
         if config.WHATSAPP_AUTO_SEND:
             return Verdict("confirm", question=f'Send "{text}" to {to} on WhatsApp?')

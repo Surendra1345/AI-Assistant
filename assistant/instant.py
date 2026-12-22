@@ -30,6 +30,68 @@ _TIME = re.compile(r"^(?:what(?:'s| is)\s+the\s+(?:time|date|day)(?:\s+(?:now|to
                    r"\s+it(?:\s+(?:now|today))?|time)\W*$", re.I)
 
 
+# ---------------------------------------------------------------- WhatsApp (Dec 22 run)
+# Anything that names WhatsApp goes to the WhatsApp step, never to the Notes app or to "open an app": on Dec 22
+# "send something to my notes" opened a question about the Notes app (his own WhatsApp chat is called "my notes"),
+# and "open Afzal chat in WhatsApp" (heard as "Afzal Charta in WhatsApp") was taken as an app's name.
+_WA = r"what'?s\s?app"
+WHATSAPP = re.compile(rf"\b{_WA}\b", re.I)
+_WA_STRIP = [
+    re.compile(rf"\b(?:(?:open|go\s+to|switch\s+to)\s+(?:up\s+)?)?(?:the\s+)?{_WA}(?:\s+app)?\b", re.I),
+    re.compile(r"\b(?:in|on|via|through|inside)\s+(?:that|it|there)\b", re.I),
+]
+_WA_SEND = [
+    # send hi to my notes / send hi message to Afzal / send a message hi to Afzal
+    re.compile(r"^send\s+(?:a\s+|an\s+)?(?:message\s+(?:saying\s+)?)?(?P<msg>.+)\s+to\s+(?P<to>.+)$", re.I),
+    # open my notes and send hi / open Afzal's chat and send hi message
+    re.compile(r"^open\s+(?:the\s+)?(?:chat\s+(?:with|of)\s+)?(?P<to>.+?)(?:'s)?(?:\s+chat)?\s+(?:(?:and|then)\s+)+"
+               r"send\s+(?:a\s+|an\s+)?(?P<msg>.+?)(?:\s+message)?$", re.I),
+]
+_WA_OPEN = [
+    re.compile(r"^open\s+(?:the\s+)?(?:chat\s+(?:with|of)\s+)?(?P<to>.+?)(?:'s)?(?:\s+(?:chat|contact))?$", re.I),
+    re.compile(r"^(?P<to>.+?)(?:'s)?\s+(?:chat|contact)$", re.I),
+]
+_NOT_A_NAME = re.compile(r"^(?:it|that|this|him|her|them|me|someone|somebody|a\s+chat|chat|contact|the\s+chat)$|"
+                         r"\b(?:and|then|or|message|send)\b", re.I)
+
+
+def tidy(text: str) -> str:
+    """Words as heard, with "chart" read as "chat" when WhatsApp is named (Whisper's usual slip there)."""
+    if text and WHATSAPP.search(text):
+        return re.sub(r"\bcharts?\b", "chat", text, flags=re.I)
+    return text
+
+
+def _whatsapp_line(t: str) -> Optional[str]:
+    """`whatsapp "Name" "message"` or `whatsapp "Name"` for a request that names WhatsApp, else None (the brain)."""
+    if not WHATSAPP.search(t):
+        return None
+    s = t
+    for pat in _WA_STRIP:
+        s = pat.sub(" ", s)
+    s = re.sub(r"\b(?:in|on|via|through|inside)\s*(?=$|\s(?:and|then)\b)", " ", s, flags=re.I)
+    s = " ".join(s.split()).strip(" ,.")
+    s = re.sub(r"^(?:(?:and|then|now|ok|okay|so|in)\s+)+", "", s, flags=re.I)
+    s = re.sub(r"\s+(?:in|on|via)$", "", s, flags=re.I)
+    if not s:
+        return None                                     # just "open WhatsApp": an app to open
+    for pat in _WA_SEND:
+        if m := pat.match(s):
+            to = re.sub(r"^(?:a|an|the)\s+", "", m.group("to").strip(" ,."), flags=re.I)
+            msg = re.sub(r"\s+message$", "", m.group("msg").strip(" ,.\"'"), flags=re.I)
+            if to and msg and not _NOT_A_NAME.search(to) and len(to) <= 40:
+                msg = "Hi" if msg.lower() in ("hi", "high", "hai") else msg[:1].upper() + msg[1:]
+                return f"whatsapp {quote(to)} {quote(msg)}\ndone"
+            return None
+    for pat in _WA_OPEN:
+        if m := pat.match(s):
+            to = re.sub(r"^(?:a|an|the)\s+", "", m.group("to").strip(" ,."), flags=re.I)
+            if to and not _NOT_A_NAME.search(to) and len(to) <= 40:
+                return f"whatsapp {quote(to)}\ndone"
+            return None
+    return None
+
+
 def match(text: str) -> Optional[str]:
     """Command lines for `text`, or None to ask the brain."""
     t = _POLITE.sub("", " ".join((text or "").split())).strip()
@@ -51,6 +113,11 @@ def match(text: str) -> Optional[str]:
         return f"type {quote(m.group('text'))}\ndone"
     if m := _PRESS.match(t):
         return f"press {m.group('keys').replace(' ', '')}\ndone"
+    if WHATSAPP.search(t):
+        if line := _whatsapp_line(t):
+            return line
+        if not re.fullmatch(rf"(?:(?:open|launch|start|go\s+to)\s+(?:up\s+)?(?:the\s+)?)?{_WA}(?:\s+app)?", t, re.I):
+            return None                                 # names WhatsApp, but not a plain "open WhatsApp": the brain
     if (m := _OPEN.match(t)) and not _TASKY.search(m.group("name")):
         return f"open {quote(m.group('name').strip())}\ndone"
     return None

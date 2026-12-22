@@ -220,8 +220,9 @@ class FakeWhatsApp:
     then shows. Records every script it was given."""
 
     def __init__(self, opens_with=("Return",), name_shown=True, box_role="AXTextArea", keeps_text=True,
-                 enter_sends=True):
+                 enter_sends=True, click_finds=False):
         self.opens_with, self.name_shown, self.box_role = opens_with, name_shown, box_role
+        self.click_finds = click_finds or actions.CLICK_WAY in opens_with
         self.keeps_text, self.enter_sends = keeps_text, enter_sends
         self.open, self.box, self.calls = False, "", []
 
@@ -241,6 +242,12 @@ class FakeWhatsApp:
             hits = 1 if self.name_shown else 0
             return (f"front=WhatsApp\nrole={self.box_role}\ndesc=\nhint=Type a message\nhits={hits}\n"
                     f"value={self.box}")
+        if script == actions._WA_CLICK:
+            self.calls.append(("click", args))
+            if not self.click_finds:
+                return "none"
+            self.open = self.open or actions.CLICK_WAY in self.opens_with
+            return "clicked 1"
         if script == actions._WA_ENTER:
             self.calls.append(("enter", args))
             if self.enter_sends:
@@ -319,3 +326,37 @@ def test_the_screen_check_reads_the_message_box_with_line_breaks():
     st = actions.ChatState(role="AXTextArea", hint="Type a message", hits=1, value="see you\nat 5")
     assert st.box_selected and st.name_shown and st.holds("see you at 5")
     assert not actions.ChatState(role="AXTextField", desc="Search", hits=1).box_selected
+
+
+
+# ---------------------------------------------------------------- Dec 22 second run: still no chat after the search
+
+def test_clicking_the_result_is_tried_first_and_opens_the_chat(whatsapp_mac, capsys):
+    wa = whatsapp_mac(opens_with=(actions.CLICK_WAY,))
+    r = actions.whatsapp("my notes", "Hi")
+    assert r.ok and wa.box == "Hi"
+    assert wa.calls[0][0] == "search" and wa.calls[1] == ("click", ("my notes",)) and not wa.did("open")
+    out = capsys.readouterr().out
+    assert "WhatsApp: searched for 'my notes'" in out and "clicked the top result" in out
+    assert "chat open on my notes (Click the result)" in out
+
+
+def test_a_click_that_doesnt_open_it_falls_back_to_the_keys(whatsapp_mac):
+    wa = whatsapp_mac(opens_with=("Down then Return",), click_finds=True)
+    assert actions.whatsapp("Afzal", "Hi").ok
+    assert [c[0] for c in wa.calls if c[0] in ("click", "open")] == ["click", "open", "open"]
+
+
+def test_nothing_found_to_click_says_so_in_the_log(whatsapp_mac, capsys):
+    wa = whatsapp_mac(opens_with=())
+    r = actions.whatsapp("Nobody", "Hi")
+    assert not r.ok and not wa.did("type")
+    assert "no search result starting with 'Nobody'" in capsys.readouterr().out
+
+
+def test_opening_a_chat_only_types_nothing(whatsapp_mac):
+    wa = whatsapp_mac(opens_with=(actions.CLICK_WAY,))
+    r = actions.whatsapp("Afzal")
+    assert r.ok and r.text == "Opened Afzal's chat in WhatsApp." and not wa.did("type") and not wa.did("enter")
+    wa = whatsapp_mac(opens_with=())
+    assert not actions.whatsapp("Afzal").ok
