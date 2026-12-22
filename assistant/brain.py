@@ -246,7 +246,10 @@ class Brain:
                 st["finished"] = finished
             if st["halt"] or not looked or script is not None or (finished is not None and not st["read"]):
                 if finished and not st["said"] and not st["fail"]:
-                    self.speaker.say(finished)
+                    # Say what the last step really did, not the model's summary: the model writes `done` before
+                    # the step's result comes back (Dec 22: it said "Sent ok message to Manitha" when WhatsApp's
+                    # result was that nothing was typed). Its summary only when no step ran.
+                    self.speaker.say(st["last"] or finished)
                     st["said"] = True
                 break
             messages.append({"role": "assistant", "content": "".join(written)})
@@ -263,7 +266,7 @@ class Brain:
             self.speaker.say(f"That didn't work: {st['fail'].rstrip('.')}." if not st["fail"].startswith("There")
                              else st["fail"])
             if st.get("recovered") and st.get("finished"):
-                self.speaker.say(st["finished"])          # it tried another way and that worked
+                self.speaker.say(st["last"] or st["finished"])   # it tried another way and that worked
         elif not st["said"]:
             self.speaker.say(st["last"] or "Done.")
         result = "; ".join(st["outcome"]) or "answered"

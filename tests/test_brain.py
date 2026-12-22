@@ -86,7 +86,24 @@ def test_a_whatsapp_asks_and_runs_on_yes():
     b, log, _ = make('whatsapp "Ramya" "Hi"\ndone "Typed hi to Ramya"\n', answers=[True])
     b.run("send hi to Ramya on WhatsApp")
     assert [e[0] for e in log.events] == ["ask", "run", "say"]
-    assert log.events[-1] == ("say", "Typed hi to Ramya")
+    assert log.events[-1] == ("say", "did whatsapp")           # the step's real result, not the model's summary
+
+
+def test_the_model_summary_is_never_said_over_the_real_result():
+    # Dec 22: the model wrote done "Sent ok message to Manitha" before WhatsApp's result came back.
+    b, log, _ = make('whatsapp "Manitha" "Ok"\ndone "Sent ok message to Manitha"\n', answers=[True],
+                     results={"whatsapp": Result(True, "The message is typed in Manitha's chat in WhatsApp. "
+                                                       "Check it's the right person, then press Enter to send it.")})
+    b.run("send ok message to Manitha")
+    said = [e[1] for e in log.events if e[0] == "say"]
+    assert said == ["The message is typed in Manitha's chat in WhatsApp. Check it's the right person, then press "
+                    "Enter to send it."]
+
+
+def test_the_summary_is_said_when_no_step_ran():
+    b, log, _ = make('done "All good"\n')
+    b.run("thanks")
+    assert ("say", "All good") in log.events
 
 
 def test_a_no_ends_the_request_and_nothing_after_it_runs_or_is_retried():
@@ -287,7 +304,7 @@ def test_a_retry_that_works_is_said_after_the_failure():
                                               if len(calls) == 1 else Result(True, "Opened Safari."))
     b.run("open chrome")
     said = [e[1] for e in log.events if e[0] == "say"]
-    assert said == ["There's no app called Chrome on this Mac.", "Opened Safari"]
+    assert said == ["There's no app called Chrome on this Mac.", "Opened Safari."]
 
 
 def test_the_named_browser_goes_with_the_search():
