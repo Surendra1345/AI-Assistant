@@ -160,26 +160,6 @@ def test_typing_needs_accessibility(monkeypatch):
     assert not r.ok and "Accessibility" in r.text
 
 
-def test_whatsapp_types_and_leaves_enter_to_you(monkeypatch, ran):
-    monkeypatch.setattr(macos, "IS_MAC", True)
-    monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
-    monkeypatch.setattr(config, "WHATSAPP_AUTO_SEND", False)
-    scripts = []
-    monkeypatch.setattr(macos, "osascript", lambda s, *a, **k: scripts.append((s, a)) or "typed")
-    r = actions.whatsapp("Ramya", "Hi")
-    assert r.ok and "press Enter" in r.text
-    assert scripts[0][1] == ("Ramya", "Hi") and len(scripts) == 1
-
-
-def test_whatsapp_auto_send_presses_enter(monkeypatch, ran):
-    monkeypatch.setattr(macos, "IS_MAC", True)
-    monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
-    monkeypatch.setattr(config, "WHATSAPP_AUTO_SEND", True)
-    scripts = []
-    monkeypatch.setattr(macos, "osascript", lambda s, *a, **k: scripts.append(s) or "typed")
-    assert "Sent" in actions.whatsapp("Ramya", "Hi").text and "key code 36" in scripts[-1]
-
-
 # ---------------------------------------------------------------- Dec 21 run: Chrome, Safari, WhatsApp
 
 @pytest.fixture
@@ -215,9 +195,10 @@ def test_the_reply_names_the_browser_really_used(mac_with):
     assert actions.search("Nifty").text == "Searched for Nifty in your default browser."
 
 
-def test_whatsapp_script_reads_the_front_app_into_a_variable_first():
+def test_whatsapp_scripts_read_the_front_app_into_a_variable_first():
     # `if name of first process whose frontmost is true is not "WhatsApp"` failed with error -1700 on Dec 21.
-    assert "whose frontmost is true is not" not in actions._WHATSAPP
+    for script in (actions._WA_SEARCH, actions._WA_OPEN, actions._WA_STATE, actions._WA_TYPE):
+        assert "whose frontmost is true is not" not in script
     assert "set front to" not in actions._FRONT_THEN          # `front` is an AppleScript word
 
 
@@ -230,3 +211,111 @@ def test_a_failed_whatsapp_script_says_nothing_was_sent(monkeypatch, ran):
     monkeypatch.setattr(macos, "osascript", boom)
     r = actions.whatsapp("Ramya", "hi")
     assert not r.ok and "nothing was sent" in r.text
+
+
+# ---------------------------------------------------------------- Dec 22 run: the chat never opened
+
+class FakeWhatsApp:
+    """WhatsApp on a Mac, seen through osascript: which way of opening the top result works, and what the screen
+    then shows. Records every script it was given."""
+
+    def __init__(self, opens_with=("Return",), name_shown=True, box_role="AXTextArea", keeps_text=True,
+                 enter_sends=True):
+        self.opens_with, self.name_shown, self.box_role = opens_with, name_shown, box_role
+        self.keeps_text, self.enter_sends = keeps_text, enter_sends
+        self.open, self.box, self.calls = False, "", []
+
+    def __call__(self, script, *args, **kw):
+        if script == actions._WA_SEARCH:
+            self.calls.append(("search", args))
+            return "ok"
+        if script == actions._WA_TYPE:
+            self.calls.append(("type", args))
+            if self.open and self.keeps_text:
+                self.box += args[0]
+            return "ok"
+        if script == actions._WA_STATE:
+            self.calls.append(("look", args))
+            if not self.open:          # Dec 22: the name in the search results, the cursor still in the search box
+                return "front=WhatsApp\nrole=AXTextField\ndesc=Search\nhint=Search\nhits=0\nvalue=" + args[0]
+            hits = 1 if self.name_shown else 0
+            return (f"front=WhatsApp\nrole={self.box_role}\ndesc=\nhint=Type a message\nhits={hits}\n"
+                    f"value={self.box}")
+        if script == actions._WA_ENTER:
+            self.calls.append(("enter", args))
+            if self.enter_sends:
+                self.box = ""
+            return ""
+        for way, keys in actions.WA_OPEN_WAYS.items():
+            if script == actions._WA_OPEN.replace("{keys}", keys):
+                self.calls.append(("open", way))
+                self.open = self.open or way in self.opens_with
+                return "ok"
+        raise AssertionError(f"unexpected script: {script[:60]}")
+
+    def did(self, kind):
+        return [c for c in self.calls if c[0] == kind]
+
+
+@pytest.fixture
+def whatsapp_mac(monkeypatch, ran):
+    def make(**kw):
+        monkeypatch.setattr(macos, "IS_MAC", True)
+        monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
+        monkeypatch.setattr(config, "WHATSAPP_AUTO_SEND", kw.pop("auto_send", False))
+        fake = FakeWhatsApp(**kw)
+        monkeypatch.setattr(macos, "osascript", fake)
+        return fake
+    return make
+
+
+def test_the_chat_never_opening_types_nothing_and_says_so(whatsapp_mac, capsys):
+    wa = whatsapp_mac(opens_with=())                     # what happened on his Mac on Dec 22
+    r = actions.whatsapp("Manvita", "Ok")
+    assert not r.ok and "didn't open" in r.text and "Nothing was sent" in r.text
+    assert not wa.did("type") and not wa.did("enter")
+    assert [c[1] for c in wa.did("open")] == ["Return", "Down then Return"]     # both ways were tried
+    out = capsys.readouterr().out
+    assert "selected=AXTextField 'Search'" in out           # the log says what it saw
+
+
+def test_return_opens_the_chat_and_the_message_is_checked_in_the_box(whatsapp_mac):
+    wa = whatsapp_mac(opens_with=("Return",))
+    r = actions.whatsapp("Manvita", "Ok")
+    assert r.ok and "typed in Manvita's chat" in r.text and "press Enter" in r.text and "Sent" not in r.text
+    assert wa.box == "Ok" and not wa.did("enter")
+    assert [c[1] for c in wa.did("open")] == ["Return"]
+
+
+def test_down_then_return_is_tried_when_return_alone_does_nothing(whatsapp_mac):
+    wa = whatsapp_mac(opens_with=("Down then Return",))
+    assert actions.whatsapp("Manvita", "Ok").ok and wa.box == "Ok"
+
+
+def test_a_chat_without_the_name_on_it_gets_nothing_typed(whatsapp_mac):
+    wa = whatsapp_mac(name_shown=False)                  # it opened someone else's chat, or a group
+    r = actions.whatsapp("Manvita", "Ok")
+    assert not r.ok and "couldn't see Manvita's name" in r.text and not wa.did("type")
+
+
+def test_a_message_that_doesnt_land_in_the_box_is_not_reported_typed(whatsapp_mac):
+    wa = whatsapp_mac(keeps_text=False)
+    r = actions.whatsapp("Manvita", "Ok")
+    assert not r.ok and "isn't in Manvita's message box" in r.text and not wa.did("enter")
+
+
+def test_auto_send_presses_enter_only_after_the_check_and_checks_it_went(whatsapp_mac):
+    wa = whatsapp_mac(auto_send=True)
+    r = actions.whatsapp("Manvita", "Ok")
+    assert r.ok and r.text == "Sent the WhatsApp message to Manvita." and len(wa.did("enter")) == 1
+    wa = whatsapp_mac(auto_send=True, enter_sends=False)
+    r = actions.whatsapp("Manvita", "Ok")
+    assert not r.ok and "still in Manvita's box" in r.text
+    wa = whatsapp_mac(auto_send=True, opens_with=())
+    assert not actions.whatsapp("Manvita", "Ok").ok and not wa.did("enter")
+
+
+def test_the_screen_check_reads_the_message_box_with_line_breaks():
+    st = actions.ChatState(role="AXTextArea", hint="Type a message", hits=1, value="see you\nat 5")
+    assert st.box_selected and st.name_shown and st.holds("see you at 5")
+    assert not actions.ChatState(role="AXTextField", desc="Search", hits=1).box_selected

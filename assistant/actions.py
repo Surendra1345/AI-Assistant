@@ -493,14 +493,19 @@ def mouse_step(verb: str, args: dict) -> Result:
 
 
 # ---------------------------------------------------------------- WhatsApp
+#
+# Dec 22 run: the name showed in WhatsApp's search results, but the old script's blind Down and Return never opened
+# the chat, so "Ok" was typed nowhere and Jarvis still said it was sent. Now every step is checked on the screen
+# (through the Accessibility tree) before the next one, and Jarvis stops and says which check failed:
+#   1. search for the name, then open the top result (Return first, then Down and Return)
+#   2. check: WhatsApp is in front, the selected box is the message box (not the search box), and the name shows on
+#      the right side of the window, where the open chat's header is (search results are on the left)
+#   3. type the message, then check the message box holds it
+#   4. Enter only with WHATSAPP_AUTO_SEND=1 and only after check 3, then check the box emptied
+# The name and the message come in through argv, so neither can turn into script.
 
-# Cmd+F puts the cursor in WhatsApp's search box; the name and the message come in through argv, so neither can turn
-# into script. The front app is read into a variable first: `if name of first process whose frontmost is true is not
-# "WhatsApp"` reads as `whose frontmost is (true is not "WhatsApp")` and failed every time (Dec 21, error -1700).
-# Down then Return opens the top match, and the message is typed into its chat box.
-_WHATSAPP = """on run argv
+_WA_SEARCH = """on run argv
   set who to item 1 of argv
-  set msg to item 2 of argv
   tell application "WhatsApp" to activate
   delay 0.8
   tell application "System Events"
@@ -513,43 +518,241 @@ _WHATSAPP = """on run argv
       key code 51
       keystroke who
       delay 1.6
-      key code 125
-      delay 0.3
-      key code 36
-      delay 1.2
     end tell
+  end tell
+  return "ok"
+end run"""
+
+# How to open the top search result, tried in this order. Which one works depends on the WhatsApp version.
+WA_OPEN_WAYS = {
+    "Return": "key code 36",
+    "Down then Return": "key code 125\n      delay 0.3\n      key code 36",
+}
+
+_WA_OPEN = """on run argv
+  tell application "System Events"
     set nowFront to name of first process whose frontmost is true
     if nowFront is not "WhatsApp" then return "not-front"
     tell process "WhatsApp"
-      keystroke msg
+      {keys}
+      delay 1.2
     end tell
   end tell
-  return "typed"
+  return "ok"
 end run"""
+
+# What's on the screen now, one fact a line, so a failed check can say exactly what it saw. `hits` counts texts that
+# start with the name on the right part of the window (left of 35% of the width is the chat list and search results).
+_WA_STATE = """property visited : 0
+
+on run argv
+  set who to item 1 of argv
+  set visited to 0
+  set fRole to ""
+  set fDesc to ""
+  set fHint to ""
+  set fVal to ""
+  set hits to 0
+  tell application "System Events"
+    set nowFront to name of first process whose frontmost is true
+    tell process "WhatsApp"
+      try
+        set f to value of attribute "AXFocusedUIElement"
+        try
+          set fRole to role of f as text
+        end try
+        try
+          set fDesc to description of f as text
+        end try
+        try
+          set fHint to value of attribute "AXPlaceholderValue" of f as text
+        end try
+        try
+          set v to value of f
+          if v is not missing value then set fVal to v as text
+        end try
+      end try
+      try
+        set {wx, wy} to position of front window
+        set {ww, wh} to size of front window
+        set hits to my countName(front window, who, wx + ww * 0.35, 0)
+      end try
+    end tell
+  end tell
+  return "front=" & nowFront & linefeed & "role=" & fRole & linefeed & "desc=" & fDesc & linefeed & "hint=" & fHint & linefeed & "hits=" & hits & linefeed & "value=" & fVal
+end run
+
+on countName(el, who, minX, depth)
+  if depth > 12 or visited > 2000 then return 0
+  set n to 0
+  tell application "System Events"
+    try
+      set kids to UI elements of el
+    on error
+      return 0
+    end try
+    repeat with k in kids
+      set visited to visited + 1
+      set words_ to {}
+      try
+        set end of words_ to (name of k as text)
+      end try
+      try
+        set end of words_ to (description of k as text)
+      end try
+      try
+        set end of words_ to (value of k as text)
+      end try
+      repeat with w in words_
+        if (w as text) starts with who then
+          try
+            set {kx, ky} to position of k
+            if kx is greater than or equal to minX then set n to n + 1
+          end try
+          exit repeat
+        end if
+      end repeat
+      set n to n + (my countName(k, who, minX, depth + 1))
+    end repeat
+  end tell
+  return n
+end countName"""
+
+_WA_TYPE = """on run argv
+  set msg to item 1 of argv
+  tell application "System Events"
+    set nowFront to name of first process whose frontmost is true
+    if nowFront is not "WhatsApp" then return "not-front"
+    tell process "WhatsApp" to keystroke msg
+  end tell
+  delay 0.4
+  return "ok"
+end run"""
+
+_WA_ENTER = 'tell application "System Events" to tell process "WhatsApp" to key code 36'
+
+
+@dataclass
+class ChatState:
+    """What the Accessibility tree showed in WhatsApp at one moment."""
+    front: str = ""
+    role: str = ""             # the selected element's role: AXTextArea / AXTextField for a text box
+    desc: str = ""
+    hint: str = ""             # its placeholder ("Search", "Type a message")
+    hits: int = 0              # texts starting with the name on the right side, where the chat's header is
+    value: str = ""            # what's in the selected box
+
+    @property
+    def box_selected(self) -> bool:
+        """The message box has the cursor: a text box that isn't the search box."""
+        return (self.role in ("AXTextArea", "AXTextField")
+                and "search" not in f"{self.desc} {self.hint}".lower())
+
+    @property
+    def name_shown(self) -> bool:
+        return self.hits > 0
+
+    def holds(self, text: str) -> bool:
+        return " ".join(text.split()).lower() in " ".join(self.value.split()).lower()
+
+    def seen(self) -> str:
+        """For the log and the terminal: what Jarvis saw, so a failed check can be fixed from the log alone."""
+        box = f"{self.role or 'nothing'}" + (f" '{self.desc or self.hint}'" if (self.desc or self.hint) else "")
+        return f"front={self.front or '?'}, selected={box}, name on the right={self.hits}"
+
+
+def _chat_state(who: str) -> ChatState:
+    try:
+        out = macos.osascript(_WA_STATE, who, timeout=15)
+    except Exception as e:
+        log.warning("whatsapp state check failed: %s", e)
+        return ChatState()
+    facts = {}
+    lines = out.split("\n")
+    for i, line in enumerate(lines):
+        key, _, val = line.partition("=")
+        if key == "value":                       # the message can have line breaks: the rest is all value
+            facts["value"] = "\n".join([val] + lines[i + 1:])
+            break
+        facts[key] = val
+    try:
+        hits = int(facts.get("hits", "0") or 0)
+    except ValueError:
+        hits = 0
+    return ChatState(facts.get("front", ""), facts.get("role", ""), facts.get("desc", ""), facts.get("hint", ""),
+                     hits, facts.get("value", ""))
+
+
+def _check_line(text: str) -> None:
+    """One line in the terminal (and the log) for each check, so his pasted log shows where it stopped."""
+    log.info("whatsapp: %s", text)
+    print(f"    WhatsApp: {text}", flush=True)
 
 
 def whatsapp(to: str, text: str) -> Result:
-    """Find `to` with WhatsApp's own search, open the top match and type the message. Enter is left to you unless
-    WHATSAPP_AUTO_SEND=1: the top match of a search can be someone else (two Ramyas, a group called Ramya's birthday)."""
+    """Find `to` with WhatsApp's own search, open the chat, check it's open on `to` with the message box selected,
+    type the message and check it's in the box. Enter is left to you unless WHATSAPP_AUTO_SEND=1: the top match of a
+    search can be someone else (two Ramyas, a group called Ramya's birthday). Never says sent or typed unless the
+    screen showed it."""
     if (no := _accessibility()) is not None:
         return no
     if _run(["open", "-a", "WhatsApp"]).returncode != 0:
         return Result(False, "WhatsApp isn't installed on this Mac.")
     pointer.point_at("WhatsApp", f"Finding {to} in WhatsApp", aim="center", settle=0)
     try:
-        out = macos.osascript(_WHATSAPP, to, text, timeout=30)
+        if macos.osascript(_WA_SEARCH, to, timeout=30) == "not-front":
+            return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything.")
     except Exception as e:
-        log.warning("whatsapp script failed: %s", e)
-        return Result(False, f"WhatsApp didn't do what I expected, so nothing was sent to {to}.")
-    if out == "not-front":
-        return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything.")
+        log.warning("whatsapp search failed: %s", e)
+        return Result(False, f"WhatsApp's search didn't work, so nothing was sent to {to}.")
+
+    # 1-2: open the top result, and check the chat really opened on this name with the message box selected.
+    state, opened_by = ChatState(), ""
+    for way, keys in WA_OPEN_WAYS.items():
+        try:
+            if macos.osascript(_WA_OPEN.replace("{keys}", keys), timeout=15) == "not-front":
+                return Result(False, "WhatsApp went to the back, so I stopped before typing anything.")
+        except Exception as e:
+            log.warning("whatsapp open (%s) failed: %s", way, e)
+            continue
+        state = _chat_state(to)
+        _check_line(f"after {way}: {state.seen()}")
+        if state.box_selected and state.name_shown:
+            opened_by = way
+            break
+    if not opened_by:
+        if state.front and state.front != "WhatsApp":
+            why = "WhatsApp went to the back"
+        elif not state.box_selected:
+            why = f"{to}'s chat didn't open (the message box never got the cursor)"
+        else:
+            why = f"a chat opened, but I couldn't see {to}'s name on it"
+        return Result(False, f"{why}, so I didn't type anything. Nothing was sent.")
+    _check_line(f"chat open on {to} ({opened_by}), message box selected")
+
+    # 3: type, then check the box holds the message.
+    try:
+        if macos.osascript(_WA_TYPE, text, timeout=30) == "not-front":
+            return Result(False, "WhatsApp went to the back before I typed, so nothing was typed or sent.")
+    except Exception as e:
+        log.warning("whatsapp typing failed: %s", e)
+        return Result(False, f"Typing in {to}'s chat failed, so nothing was sent.")
+    after = _chat_state(to)
+    if not after.holds(text):
+        _check_line(f"after typing: {after.seen()}, box holds {after.value[:60]!r}")
+        return Result(False, f"I typed the message, but it isn't in {to}'s message box, so nothing is ready to send.")
+    _check_line("message is in the box")
+
+    # 4: Enter, only when asked for in .env, and only now that the message is checked.
     if config.WHATSAPP_AUTO_SEND:
         pointer.point_at("WhatsApp", f"Sending to {to}", aim="bottom", press=True)
         try:
-            macos.osascript('tell application "System Events" to tell process "WhatsApp" to key code 36')
+            macos.osascript(_WA_ENTER)
         except Exception:
             return Result(False, f"I typed the message to {to} but couldn't press Enter, so it isn't sent.")
-        return Result(True, f"Sent the WhatsApp message to {to}'s chat (the top match for {to}).")
+        if _chat_state(to).holds(text):
+            return Result(False, f"I pressed Enter, but the message is still in {to}'s box, so it isn't sent.")
+        return Result(True, f"Sent the WhatsApp message to {to}.")
     pointer.point_at("WhatsApp", "Check it's the right chat, then press Enter", aim="bottom", settle=0)
-    return Result(True, f"Typed the message in {to}'s chat in WhatsApp. Check it's the right chat, then press Enter "
-                        f"to send it.")
+    return Result(True, f"The message is typed in {to}'s chat in WhatsApp. Check it's the right person, then press "
+                        f"Enter to send it.")
