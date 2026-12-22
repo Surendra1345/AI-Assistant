@@ -45,7 +45,8 @@ def test_small_models_without_quotes():
 
 def test_bad_lines_are_rejected_not_run():
     assert isinstance(parse_line('open "unterminated'), Rejected)
-    assert isinstance(parse_line('whatsapp "Ramya"'), Rejected)
+    assert parse_line('whatsapp "Ramya"').args == {"to": "Ramya", "text": ""}     # opens the chat only
+    assert isinstance(parse_line('whatsapp "Ramya" ""'), Rejected)
     assert isinstance(parse_line("press banana+cmd"), Rejected)
     assert isinstance(parse_line("wait soon"), Rejected)
     assert parse_line("click 10 20") is None                       # not a Jarvis command: prose

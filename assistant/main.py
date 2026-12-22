@@ -271,6 +271,7 @@ def main(argv=None) -> int:
                 continue
             kind, text, sure = got
             print(f"You: {text}", flush=True)
+            text = instant.tidy(text)                   # "chart" next to WhatsApp is "chat" (Dec 22)
             if instant.QUIT.match(text):
                 speaker.say("Goodbye.")
                 speaker.wait(5)

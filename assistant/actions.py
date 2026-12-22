@@ -529,6 +529,83 @@ WA_OPEN_WAYS = {
     "Down then Return": "key code 125\n      delay 0.3\n      key code 36",
 }
 
+# Click the top search result whose text starts with the name, on the left part of the window (the chat list and
+# search results; the search box itself is skipped). Dec 22: Return and Down then Return both left the chat closed
+# on his WhatsApp, so this is tried first. Answers "clicked N" (N results matched), "none", or "not-front".
+_WA_CLICK = """property visited : 0
+property bestY : 100000
+property best : {}
+property matched : 0
+
+on run argv
+  set who to item 1 of argv
+  set visited to 0
+  set bestY to 100000
+  set best to {}
+  set matched to 0
+  tell application "System Events"
+    set nowFront to name of first process whose frontmost is true
+    if nowFront is not "WhatsApp" then return "not-front"
+    tell process "WhatsApp"
+      set {wx, wy} to position of front window
+      set {ww, wh} to size of front window
+      my findLeft(front window, who, wx + ww * 0.45, 0)
+      if best is {} then return "none"
+      set {bx, by, bw, bh} to best
+      click at {(bx + bw / 2) as integer, (by + bh / 2) as integer}
+    end tell
+  end tell
+  delay 1.2
+  return "clicked " & matched
+end run
+
+on findLeft(el, who, maxX, depth)
+  if depth > 12 or visited > 2000 then return
+  tell application "System Events"
+    try
+      set kids to UI elements of el
+    on error
+      return
+    end try
+    repeat with k in kids
+      set visited to visited + 1
+      set r to ""
+      try
+        set r to role of k as text
+      end try
+      if r is not in {"AXTextField", "AXSearchField", "AXTextArea"} then
+        set words_ to {}
+        try
+          set end of words_ to (name of k as text)
+        end try
+        try
+          set end of words_ to (description of k as text)
+        end try
+        try
+          set end of words_ to (value of k as text)
+        end try
+        repeat with w in words_
+          if (w as text) starts with who then
+            try
+              set {kx, ky} to position of k
+              set {kw, kh} to size of k
+              if kx < maxX and kw > 0 and kh > 0 then
+                set matched to matched + 1
+                if ky < bestY then
+                  set bestY to ky
+                  set best to {kx, ky, kw, kh}
+                end if
+              end if
+            end try
+            exit repeat
+          end if
+        end repeat
+      end if
+      my findLeft(k, who, maxX, depth + 1)
+    end repeat
+  end tell
+end findLeft"""
+
 _WA_OPEN = """on run argv
   tell application "System Events"
     set nowFront to name of first process whose frontmost is true
@@ -689,46 +766,72 @@ def _check_line(text: str) -> None:
     print(f"    WhatsApp: {text}", flush=True)
 
 
-def whatsapp(to: str, text: str) -> Result:
-    """Find `to` with WhatsApp's own search, open the chat, check it's open on `to` with the message box selected,
-    type the message and check it's in the box. Enter is left to you unless WHATSAPP_AUTO_SEND=1: the top match of a
-    search can be someone else (two Ramyas, a group called Ramya's birthday). Never says sent or typed unless the
-    screen showed it."""
+CLICK_WAY = "Click the result"
+
+
+def _open_chat(to: str):
+    """Search for `to`, open the chat and check it's open on `to` with the message box selected.
+    (None, how it opened) when it is, else (Result saying what failed, "")."""
     if (no := _accessibility()) is not None:
-        return no
+        return no, ""
     if _run(["open", "-a", "WhatsApp"]).returncode != 0:
-        return Result(False, "WhatsApp isn't installed on this Mac.")
+        return Result(False, "WhatsApp isn't installed on this Mac."), ""
     pointer.point_at("WhatsApp", f"Finding {to} in WhatsApp", aim="center", settle=0)
     try:
         if macos.osascript(_WA_SEARCH, to, timeout=30) == "not-front":
-            return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything.")
+            return Result(False, "WhatsApp didn't come to the front, so I stopped before typing anything."), ""
     except Exception as e:
         log.warning("whatsapp search failed: %s", e)
-        return Result(False, f"WhatsApp's search didn't work, so nothing was sent to {to}.")
+        return Result(False, f"WhatsApp's search didn't work, so nothing was sent to {to}."), ""
+    _check_line(f"searched for {to!r}")
 
-    # 1-2: open the top result, and check the chat really opened on this name with the message box selected.
-    state, opened_by = ChatState(), ""
-    for way, keys in WA_OPEN_WAYS.items():
+    # Open the top result, and check the chat really opened on this name with the message box selected: clicking
+    # the result first, then the keys.
+    state, tried = ChatState(), []
+    for way in [CLICK_WAY, *WA_OPEN_WAYS]:
         try:
-            if macos.osascript(_WA_OPEN.replace("{keys}", keys), timeout=15) == "not-front":
-                return Result(False, "WhatsApp went to the back, so I stopped before typing anything.")
+            if way == CLICK_WAY:
+                out = macos.osascript(_WA_CLICK, to, timeout=20)
+                if out == "none":
+                    _check_line(f"no search result starting with {to!r} on the left to click")
+                    tried.append("found no result to click")
+                    continue
+                if out.startswith("clicked"):
+                    _check_line(f"clicked the top result ({out.split()[-1]} matched {to!r})")
+            else:
+                out = macos.osascript(_WA_OPEN.replace("{keys}", WA_OPEN_WAYS[way]), timeout=15)
+            if out == "not-front":
+                return Result(False, "WhatsApp went to the back, so I stopped before typing anything."), ""
         except Exception as e:
             log.warning("whatsapp open (%s) failed: %s", way, e)
+            _check_line(f"{way} failed: {str(e)[:120]}")
+            tried.append(f"{way.lower()} failed")
             continue
         state = _chat_state(to)
         _check_line(f"after {way}: {state.seen()}")
         if state.box_selected and state.name_shown:
-            opened_by = way
-            break
-    if not opened_by:
-        if state.front and state.front != "WhatsApp":
-            why = "WhatsApp went to the back"
-        elif not state.box_selected:
-            why = f"{to}'s chat didn't open (the message box never got the cursor)"
-        else:
-            why = f"a chat opened, but I couldn't see {to}'s name on it"
-        return Result(False, f"{why}, so I didn't type anything. Nothing was sent.")
-    _check_line(f"chat open on {to} ({opened_by}), message box selected")
+            _check_line(f"chat open on {to} ({way}), message box selected")
+            return None, way
+        tried.append(f"{way.lower()} didn't open it")
+    if state.front and state.front != "WhatsApp":
+        why = "WhatsApp went to the back"
+    elif not state.box_selected:
+        why = f"{to}'s chat didn't open (the message box never got the cursor)"
+    else:
+        why = f"a chat opened, but I couldn't see {to}'s name on it"
+    return Result(False, f"{why}, so I didn't type anything. Nothing was sent."), ""
+
+
+def whatsapp(to: str, text: str = "") -> Result:
+    """Find `to` with WhatsApp's own search, open the chat, check it's open on `to` with the message box selected,
+    type the message and check it's in the box. With no message, only opens the chat. Enter is left to you unless
+    WHATSAPP_AUTO_SEND=1: the top match of a search can be someone else (two Ramyas, a group called Ramya's
+    birthday). Never says sent or typed unless the screen showed it."""
+    failed, _how = _open_chat(to)
+    if failed is not None:
+        return failed
+    if not text:
+        return Result(True, f"Opened {to}'s chat in WhatsApp.")
 
     # 3: type, then check the box holds the message.
     try:

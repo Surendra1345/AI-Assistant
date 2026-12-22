@@ -7,6 +7,7 @@ writes short commands instead of prose and calls, and nothing waits for the whol
     read "query" | read "https://..."
                                   open the best page in the browser and read it; its text comes back next turn
     whatsapp "Name" "message"     type a WhatsApp message to someone (asks first)
+    whatsapp "Name"               open someone's WhatsApp chat, nothing typed
     type "text"                   type into the app in front
     press KEY[+KEY]               press a key or shortcut (cmd+t, return, escape)
     wait MS                       wait (at most 10 seconds)
@@ -179,8 +180,12 @@ def parse_line(line: str, screen: bool = False) -> Optional[Parsed]:
     if len(text) > MAX_TEXT:
         return Rejected(s, "too long")
     if verb == "whatsapp":
-        if len(strings) < 2 or not strings[0].strip() or not strings[1].strip():
-            return Rejected(s, 'whatsapp needs "Name" "message"')
+        if not strings[0].strip():
+            return Rejected(s, 'whatsapp needs "Name" (and "message" to type one)')
+        if len(strings) < 2:                              # whatsapp "Name": open the chat, type nothing
+            return Command("whatsapp", {"to": strings[0].strip(), "text": ""}, s)
+        if not strings[1].strip():
+            return Rejected(s, 'whatsapp "Name" "message" needs a message')
         return Command("whatsapp", {"to": strings[0].strip(), "text": strings[1].strip()}, s)
     if verb == "search":
         site = _tail(rest, strings)
