@@ -148,11 +148,12 @@ def _endpoints():
 _COOLDOWN: dict = {}
 
 
-def stream_chat(messages: list) -> Iterator[str]:
-    """The model's answer, piece by piece as it's written, from the first model that answers."""
+def stream_chat(messages: list, endpoints: list = None) -> Iterator[str]:
+    """The model's answer, piece by piece as it's written, from the first model that answers. endpoints: the
+    (name, url, headers, model) to try instead of the usual order (agents.models picks one per agent)."""
     import httpx
     tried = []
-    for name, url, headers, model in _endpoints():
+    for name, url, headers, model in (_endpoints() if endpoints is None else endpoints):
         if _COOLDOWN.get(model, 0) > time.time():
             continue
         body = {"model": model, "messages": messages, "stream": True, "temperature": 0.2, "max_tokens": 800}
@@ -205,12 +206,15 @@ def _fence(text: str) -> str:
 
 class Brain:
     def __init__(self, execute: Callable[[Command], Result], ask: Callable[[str], bool], speaker,
-                 chat: Callable[[list], Iterator[str]] = None, show: Callable[[str], None] = None):
+                 chat: Callable[[list], Iterator[str]] = None, show: Callable[[str], None] = None,
+                 system_text: str = None):
         self.execute, self.ask, self.speaker = execute, ask, speaker
+        self.system_text = system_text            # another prompt (an agent's), in place of SYSTEM
         self.chat = chat or stream_chat
         self.show = show or (lambda line: print(line, flush=True))
         self._said: list = []                   # what was said for the request being worked on (for memory)
         self._depth = 0                         # run() inside run() (a correction being redone)
+        self.failed = ""                        # why the last request didn't get done ("" when it did)
         self.cancel = None                      # threading.Event: stop between commands
         self._fixes = 0                         # corrections being redone right now (at most MAX_FIXES deep)
 
@@ -227,7 +231,8 @@ class Brain:
 
     def system(self) -> str:
         user = f" (the user is {config.USER_NAME})" if config.USER_NAME else ""
-        return (SYSTEM.replace("{name}", config.ASSISTANT_NAME).replace("{user}", user) + self._history_hint()
+        return ((self.system_text or SYSTEM).replace("{name}", config.ASSISTANT_NAME).replace("{user}", user)
+                + self._history_hint()
                 + f"\n\nNow: {datetime.now().strftime('%A %d %B %Y, %H:%M')}")
 
     def run(self, request: str, script: Optional[str] = None, heard: Optional[str] = None) -> str:
@@ -316,6 +321,7 @@ class Brain:
         elif not st["said"]:
             self._say(st["last"] or "Done.")
         result = "; ".join(st["outcome"]) or "answered"
+        self.failed = st["fail"] or ("" if not st["halt"] else "stopped before it was done")
         if st.get("fix") and self._fixes < MAX_FIXES:
             return self._redo(request, st["heard"], *st["fix"])
         return result

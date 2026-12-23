@@ -424,6 +424,13 @@ def main(argv=None) -> int:
     brain = Brain(execute, ask, speaker)
     SCREEN["brain"] = ScreenBrain(execute, ask, speaker)
     brain.cancel = SCREEN["brain"].cancel = inputs.cancel
+    boss = None
+    if config.BOSS or "--boss" in argv:
+        from .agents.boss import Boss
+        boss = Boss(execute, ask, speaker, screen_brain=SCREEN["brain"])
+        boss.cancel = inputs.cancel
+        print("✓ Boss agent: each request goes to one worker (Main, Messenger, Writer, Coder, Analyst, Screen)")
+        boss.recover()
     inputs.start_typing()
     if where := code_version():
         print(where)
@@ -465,7 +472,10 @@ def main(argv=None) -> int:
             inputs.cancel.clear()
             inputs.busy.set()
             try:
-                brain.run(text, script=script)
+                if boss is not None:
+                    boss.handle(text, script=script)
+                else:
+                    brain.run(text, script=script)
             except Exception as e:                          # never die on one request
                 log.exception("request failed: %r", text)
                 print(f"  (that broke: {type(e).__name__}: {str(e)[:200]})", flush=True)

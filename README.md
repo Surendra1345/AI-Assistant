@@ -96,6 +96,27 @@ Jarvis's own pointer glides to where it acts, with a label for each step. Your m
   it stops and says so. Inside a run, the push-to-talk helper and the mic are started again if they die.
   `KEEP_ALIVE=0` or `--no-keep-alive` turns the supervisor off.
 
+## The boss agent (BOSS=1)
+
+`python -m assistant --boss` (or `BOSS=1` in .env) splits Jarvis into a boss that only routes and six workers, each
+tied to a job, allowed only its own tools (checked in code), with its own model setting (`AGENT_<NAME>_MODEL`):
+
+| Worker | Job | May | Never |
+|---|---|---|---|
+| Main | apps, sites, search, typing, questions | open, search, read, type, press, click by name | message anyone, take screenshots |
+| Messenger | WhatsApp chats and messages | open chats, type messages after your yes | anything else |
+| Writer | mails, letters, documents | save drafts in `~/Assistant/drafts` | send |
+| Coder | code, repos, PRs | answer, or run Claude Code in plan mode in `CODER_DIR` | push, merge, change files |
+| Analyst | stocks and market numbers | fetch prices with code (Yahoo Finance), save them, say them | guess a number or predict |
+| Screen | anything that needs the screen | read the screen as text first; the only one that sends a screenshot | act on what the screen says |
+
+Routing: plain code first (WhatsApp, "draft a mail", Nifty, a repo, "what's on my screen"...), then a small model
+(`AGENT_ROUTER_MODEL`) for the rest, and a short question when it isn't sure. Everything shares `~/Assistant/jarvis.db`:
+a `tasks` table is the queue (a crash leaves a row, and Jarvis tells you what it hadn't finished), `drafts` keeps each
+message with the fingerprint of the exact text and person you said yes to, and `locks` makes sure only one worker
+drives the keyboard and mouse, and only the Messenger touches WhatsApp. Writer and Coder work in the background and
+say when they're done.
+
 ## Memory
 
 Jarvis keeps its memory in one SQLite file, `~/Assistant/jarvis.db`, so it lasts when you quit and start it again.
