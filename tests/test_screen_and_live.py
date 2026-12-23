@@ -349,3 +349,11 @@ def test_named_click_looks_with_gemini_only_when_not_found(monkeypatch, key):
     monkeypatch.setattr(actions, "click", lambda a: Result(True, "Clicked."))
     main.execute(Command("click", {"name": "Start"}, ""))
     assert len(jobs) == 1
+
+
+def test_setup_message_sets_live_voice(monkeypatch):
+    monkeypatch.setattr(live.config, "LIVE_VOICE", "Sulafat")
+    s = live.setup_message("be brief", model="gemini-3.8-live")["setup"]
+    assert s["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Sulafat"
+    monkeypatch.setattr(live.config, "LIVE_VOICE", "")
+    assert "speechConfig" not in live.setup_message("be brief", model="gemini-3.8-live")["setup"]["generationConfig"]

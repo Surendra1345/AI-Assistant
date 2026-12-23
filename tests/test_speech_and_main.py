@@ -136,3 +136,25 @@ def test_a_low_mic_level_is_offered_once_at_start(monkeypatch, vol, answer, chan
 
 def test_stop_is_not_a_request(monkeypatch):
     assert _run_main(monkeypatch, [("said", "stop", -0.1)]) == []
+
+
+def test_pick_voice_uses_first_installed_and_falls_back_to_default():
+    from assistant.speech import pick_voice
+    have = {"Samantha", "Ava (Enhanced)", "Evan (Enhanced)"}
+    assert pick_voice("Ava (Premium), Ava (Enhanced), Samantha", have) == "Ava (Enhanced)"
+    assert pick_voice("Evan (Enhanced)", have) == "Evan (Enhanced)"
+    assert pick_voice("Ava (Premium)", have) == ""       # not downloaded: the Mac's default, never silence
+    assert pick_voice("", have) == ""
+
+
+def test_installed_voices_reads_say_list(monkeypatch):
+    from assistant import speech
+
+    class R:
+        stdout = ("Ava (Premium)       en_US    # Hello! My name is Ava.\n"
+                  "Samantha            en_US    # Hello! My name is Samantha.\n"
+                  "Eddy (English (UK)) en_GB    # Hello! My name is Eddy.\n")
+    monkeypatch.setattr(speech, "_installed", None)
+    monkeypatch.setattr(speech.subprocess, "run", lambda *a, **k: R())
+    assert speech.installed_voices() == {"Ava (Premium)", "Samantha", "Eddy (English (UK))"}
+    monkeypatch.setattr(speech, "_installed", None)

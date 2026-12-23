@@ -72,7 +72,8 @@ def setup_message(system: str, model: str = None, handle: Optional[str] = None, 
     barge_in = config.LIVE_BARGE_IN if barge_in is None else barge_in
     setup = {
         "model": model if model.startswith("models/") else f"models/{model}",
-        "generationConfig": {"responseModalities": ["AUDIO"]},
+        "generationConfig": {"responseModalities": ["AUDIO"], **({"speechConfig": {"voiceConfig": {
+            "prebuiltVoiceConfig": {"voiceName": config.LIVE_VOICE}}}} if config.LIVE_VOICE else {})},
         "systemInstruction": {"parts": [{"text": system}]},
         "tools": [{"functionDeclarations": TOOLS}],
         "inputAudioTranscription": {},
