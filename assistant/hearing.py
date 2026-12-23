@@ -80,6 +80,11 @@ def wav_bytes(audio, rate: int = RATE) -> bytes:
 def _vocabulary() -> str:
     """Words to expect, so names come out right ("Ramya", "TTD"): Whisper's prompt."""
     words = ["Jarvis", "WhatsApp", "Chrome", "YouTube", "Google"] + ([config.USER_NAME] if config.USER_NAME else [])
+    try:                                    # the people he messages, newest first (Dec 22: "Manvita" heard as "Manitha")
+        from . import contacts
+        words += contacts.names(25)
+    except Exception:
+        pass
     words += [w.strip() for w in config.STT_HINTS.split(",") if w.strip()]
     words.append("chat")                    # Dec 22: "open Afzal chat" came out as "chart" (last, so the cut keeps names)
     joined = ", ".join(dict.fromkeys(words))

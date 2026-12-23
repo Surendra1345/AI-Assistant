@@ -126,13 +126,17 @@ class Inputs:
                     if k == "typed":
                         self.events.put((k, v))
                 audio = self.recorder.stop()
+                short, skip = self.recorder.why_empty(audio)
+                if skip:                             # a tap, or the mic sent nothing: not worth sending anywhere
+                    print(f"  (didn't catch any words: {short})", flush=True)
+                    continue
                 try:
                     words, sure = hearing.hear(audio)
                 except hearing.HearingError as e:
                     print(f"  (couldn't turn that into words: {e})", flush=True)
                     continue
                 if not words:
-                    why = hearing.last_why["text"] or "no words in it"
+                    why = short or hearing.last_why["text"] or "no words in it"
                     print(f"  (didn't catch any words: {why})", flush=True)
                     continue
                 return ("said", words, sure)
@@ -238,6 +242,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if "--ptt-test" in argv:
         return hotkey.main()
+    if "--import-contacts" in argv:
+        from . import contacts
+        return contacts.main()
     if "--live" in argv:
         from . import live
         return live.run()
@@ -252,6 +259,12 @@ def main(argv=None) -> int:
     inputs = Inputs(speaker, recorder)
     for line in startup_lines():
         print(line)
+    if recorder.warm and "--type" not in argv:
+        # Open the mic once now, so no press waits for it (Dec 22: presses that recorded 0.0-0.2 s).
+        if recorder.open():
+            print("✓ Microphone: ready before you press (MIC_WARM=1; only the last moment is kept between presses)")
+        else:
+            print(f"! The microphone didn't open: {recorder.error}. I'll try again when you press the key.")
     hk = None
     if "--type" not in argv:
         hk = hotkey.Hotkey(hotkey.combo(), inputs.down, inputs.up)
@@ -317,6 +330,7 @@ def main(argv=None) -> int:
         return 0
     finally:
         speaker.stop()
+        recorder.close()
         if hk is not None:
             hk.stop()
 

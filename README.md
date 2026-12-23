@@ -71,6 +71,18 @@ or what Whisper wrote).
 
 Jarvis's own pointer glides to where it acts, with a label for each step. Your mouse never moves.
 
+## Hearing
+
+- The microphone opens once when Jarvis starts and stays open (`MIC_WARM=1`), so a press never waits for it. Between
+  presses only the last 0.3 s is held in memory, then thrown away; nothing is saved or sent until you hold the key.
+  macOS's orange mic dot stays on while Jarvis runs. `MIC_WARM=0` opens it per press, as before.
+- Each press is measured in `~/Assistant/jarvis.log` ("press: held 1.40 s, recorded 1.70 s, first sound after 48 ms").
+  A tap shorter than 0.25 s is ignored, and a mic that sends no sound is opened again.
+- **Contacts:** `python -m assistant --import-contacts` copies names from the Mac's Contacts app into
+  `~/Assistant/contacts.txt` (one person a line, nicknames after a bar: `Manvita | Manu`). Chats WhatsApp really
+  opened are remembered too. Known names go to speech to text as words to expect, a nickname becomes the name, and a
+  name close to a known one is asked about first: "Did you mean Manvita? I heard "Manitha"."
+
 ## Safety
 
 - It asks only before what can't be undone: a WhatsApp message, typing with Return in it, Return in a messaging app,

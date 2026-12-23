@@ -53,6 +53,9 @@ class _Rec:
     def stop(self, tail=0.25):
         return self.audio
 
+    def why_empty(self, audio):
+        return "", False
+
 
 def _inputs():
     sp = Speaker(enabled=False)

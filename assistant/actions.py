@@ -904,6 +904,11 @@ def whatsapp(to: str, text: str = "") -> Result:
     if failed is not None:
         return failed
     remember("WhatsApp")
+    try:                                         # its header showed the name: a real chat, so a name to expect
+        from . import contacts
+        contacts.remember(to)
+    except Exception:
+        log.exception("couldn't remember %r", to)
     if not text:
         return Result(True, f"Opened {to}'s chat in WhatsApp.")
 
