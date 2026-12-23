@@ -83,6 +83,18 @@ Jarvis's own pointer glides to where it acts, with a label for each step. Your m
   opened are remembered too. Known names go to speech to text as words to expect, a nickname becomes the name, and a
   name close to a known one is asked about first: "Did you mean Manvita? I heard "Manitha"."
 
+## Memory
+
+Jarvis keeps its memory in one SQLite file, `~/Assistant/jarvis.db`, so it lasts when you quit and start it again.
+
+- **The conversation:** every request and what Jarvis said and did. The last 12 requests from the last 3 hours go
+  along with each new one, so "that", "again", "send the same to Manvita" and "what did you just say" work.
+- **Facts:** "remember that my self chat is called my notes" saves it in your words; they go along with every request.
+  "What do you remember?" lists them, "forget about my notes" deletes the ones that match, "forget that" deletes the
+  last one, "forget everything" asks first.
+- Memory is context, never a reason to act: a message still only goes to someone you named in the request you just
+  made, and a fact is only saved from your own words.
+
 ## Safety
 
 - It asks only before what can't be undone: a WhatsApp message, typing with Return in it, Return in a messaging app,
@@ -90,8 +102,8 @@ Jarvis's own pointer glides to where it acts, with a label for each step. Your m
   Pay, Buy, Order, Post, Submit, Share, Accept or Install. For a click, the gate reads both the label the model wrote
   and what the Accessibility tree says is really under the pointer. Answer by holding the key and saying yes or no, or typing y or n.
   No answer within a minute is a no.
-- A message can only go to someone you named in the request you just made. Earlier requests (this run only, the last
-  6 from the last 30 minutes) are context for "that" or "again", never a reason to act.
+- A message can only go to someone you named in the request you just made. Earlier requests (from memory) are
+  context for "that" or "again", never a reason to act.
 - When speech to text isn't sure of your words, Jarvis asks "Did you say ...?" before acting on them.
 - In Live mode, the yes or no is asked in Jarvis's own voice and heard by Jarvis itself (Whisper), not by Gemini, and
   a message can only go to someone named in what you actually said.

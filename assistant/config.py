@@ -106,3 +106,8 @@ GEMINI_LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
 SCREEN_MAX_TURNS = int(os.environ.get("SCREEN_MAX_TURNS", "8"))   # screenshots to Gemini per job, at most
 SCREEN_MAX_SIDE = int(os.environ.get("SCREEN_MAX_SIDE", "1280"))  # pixels; smaller uses less of the limit
 LIVE_BARGE_IN = _on("LIVE_BARGE_IN", "0")   # 1 with headphones: talk over Gemini to cut it off; 0 = the mic waits
+
+# ---- memory (memory.py): kept in ~/Assistant/jarvis.db, so it lasts across a restart
+MEMORY_TURNS = int(os.environ.get("MEMORY_TURNS", "12"))       # earlier requests sent along with each new one
+MEMORY_MINUTES = float(os.environ.get("MEMORY_MINUTES", "180"))  # ...from at most this long ago
+MEMORY_FACTS = int(os.environ.get("MEMORY_FACTS", "30"))       # facts he asked to remember, sent with each request
