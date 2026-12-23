@@ -28,6 +28,20 @@ RISKY = re.compile(r"\b(send|sent|reply all|delete|deleted|remove|erase|trash|bi
                    r"sign out|log out|logout|reset|format|overwrite|replace|end call|leave)\b", re.I)
 
 
+class Correction:
+    """An answer to a yes/no question that isn't a yes but says what to do instead ("no, Manvita"). It is falsy, so
+    everywhere a plain no is handled it stays a no; the brain also reads `fix` and redoes the request with it."""
+
+    def __init__(self, fix: str):
+        self.fix = fix
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return f"Correction({self.fix!r})"
+
+
 @dataclass
 class Verdict:
     action: str               # allow | confirm | deny
@@ -96,10 +110,16 @@ def check(cmd: Command, request: str, front_app: Callable[[], str] = _front_app,
 
 def run_checked(cmd: Command, request: str, ask: Callable[[str], bool],
                 front_app: Callable[[], str] = _front_app, under: Callable[[Command], str] = _no_under) -> Optional[str]:
-    """None when the command may run, else the reason it didn't (asked and you said no, or refused)."""
+    """None when the command may run, else the reason it didn't: "Refused: ...", "Corrected: <what you said
+    instead>" (it isn't done, and the brain redoes the request with your words), or "You said no ..."."""
     v = check(cmd, request, front_app, under)
     if v.action == "deny":
         return f"Refused: {v.reason}."
-    if v.action == "confirm" and not ask(v.question):
-        return "You said no (or didn't answer), so I didn't do it."
+    if v.action == "confirm":
+        answer = ask(v.question)
+        if not answer:
+            fix = getattr(answer, "fix", "")
+            if fix:
+                return f"Corrected: {fix}"
+            return "You said no (or didn't answer), so I didn't do it."
     return None

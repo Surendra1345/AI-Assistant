@@ -218,6 +218,7 @@ class ScreenBrain:
             self.show(f"    {stopped}")
             outcome.append(f"{p.raw}: {stopped}")
             self.speaker.say("Okay, I haven't done it." if stopped.startswith("You said no")
+                             else "Okay, I haven't done it. Tell me again what you want." if stopped.startswith("Corrected")
                              else f"I didn't do that: {stopped[9:].rstrip('.')}.")
             return "halt"
         try:

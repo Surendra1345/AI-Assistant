@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import actions, config, gemini, hearing, hotkey, instant, macos, pointer
+from . import actions, config, gate, gemini, hearing, hotkey, instant, macos, pointer
 from .brain import Brain
 from .screen_brain import ScreenBrain
 from .commands import Command
@@ -74,6 +74,9 @@ class Inputs:
     # hotkey callbacks (the helper's thread)
     def down(self):
         self.speaker.stop()                      # pressing the key while it talks stops it, so you can talk
+        # The app in front when he starts talking is where "type ..." goes (Dec 22: it went into Terminal). Read in
+        # the background so the recording isn't held up.
+        threading.Thread(target=lambda: actions.remember(actions.front_app()), daemon=True).start()
         if self.busy.is_set() and not self.asking:
             self.cancel.set()                    # and stops a job on the screen between steps
             print("  (stopping after this step)", flush=True)
@@ -137,7 +140,8 @@ class Inputs:
 
 def make_ask(inputs: Inputs, speaker: Speaker):
     """Ask a yes or no question. Answer by holding the key and saying it, or by typing y or n. No answer within
-    CONFIRM_TIMEOUT seconds, or anything that isn't a plain yes, is a no."""
+    CONFIRM_TIMEOUT seconds, or anything that isn't a plain yes, is a no. An answer with other words in it ("no,
+    Manvita") is a correction: a no that also says what to do instead (gate.Correction)."""
     def ask(question: str) -> bool:
         inputs.asking = True
         try:
@@ -156,9 +160,13 @@ def make_ask(inputs: Inputs, speaker: Speaker):
                 print("  (no answer, so no)", flush=True)
                 return False
             print(f"  You: {got[1]}", flush=True)
-            answer = hearing.yes_or_no(got[1])
-            if answer is not None:
-                return answer
+            how, fix = hearing.read_answer(got[1])
+            if how == "fix":
+                # Never "Yes or no?" after a correction: a yes to that went to the misheard name on Dec 22.
+                print(f"  (that's a correction, so I won't do it as asked: {fix})", flush=True)
+                return gate.Correction(fix)
+            if how != "unclear":
+                return how == "yes"
             if attempt == 0:
                 speaker.say("Yes or no?")
         return False
@@ -286,9 +294,13 @@ def main(argv=None) -> int:
             if kind == "said" and sure < config.UNSURE_BELOW and not instant.match(text):
                 # Whisper wasn't sure of these words: check before acting on a mishearing (accuracy over speed).
                 log.info("unsure (%.2f): %r", sure, text)
-                if not ask(f'Did you say: "{text}"?'):
-                    speaker.say("Okay. Hold the key and say it again, or type it.")
-                    continue
+                answer = ask(f'Did you say: "{text}"?')
+                if not answer:
+                    if not getattr(answer, "fix", ""):
+                        speaker.say("Okay. Hold the key and say it again, or type it.")
+                        continue
+                    text = instant.tidy(answer.fix)     # what he said instead is the request
+                    print(f"You: {text}", flush=True)
             script = instant.match(text)
             inputs.cancel.clear()
             inputs.busy.set()

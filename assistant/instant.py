@@ -55,9 +55,21 @@ _NOT_A_NAME = re.compile(r"^(?:it|that|this|him|her|them|me|someone|somebody|a\s
                          r"\b(?:and|then|or|message|send)\b", re.I)
 
 
+# "chart" is "chat" when it's plainly about a person's chat ("open the chart with Manvita", "open Afzal's chart"),
+# unless the request is about a real chart (Excel, stocks, a graph).
+_CHART_OF_SOMEONE = re.compile(r"\b(?:open|go\s+to|show)\s+(?:me\s+)?(?:the\s+|my\s+|a\s+)?(?:charts?\s+(?:with|of)\s+\w|"
+                               r"[\w ]{1,30}?'s\s+charts?\b)", re.I)
+_REAL_CHART = re.compile(r"\b(?:excel|numbers|sheets?|spreadsheet|stocks?|nifty|sensex|graph|prices?|sales|data|pie|bar|"
+                         r"line|tradingview|market|candle\w*|growth|weather|chord|music|billboard|top)\b", re.I)
+# A chat with someone when no app is named is a WhatsApp chat: the only chats Jarvis opens.
+_CHAT_WITH = re.compile(r"^open\s+(?:up\s+)?(?:a\s+|the\s+|my\s+)?chat\s+(?:with|of|for)\s+(?P<to>.+)$|"
+                        r"^open\s+(?:up\s+)?(?P<to2>.+?)'s\s+chat$", re.I)
+
+
 def tidy(text: str) -> str:
-    """Words as heard, with "chart" read as "chat" when WhatsApp is named (Whisper's usual slip there)."""
-    if text and WHATSAPP.search(text):
+    """Words as heard, with "chart" read as "chat" when WhatsApp is named, or when it's someone's chart (Whisper's
+    usual slip there)."""
+    if text and (WHATSAPP.search(text) or (_CHART_OF_SOMEONE.search(text) and not _REAL_CHART.search(text))):
         return re.sub(r"\bcharts?\b", "chat", text, flags=re.I)
     return text
 
@@ -118,6 +130,11 @@ def match(text: str) -> Optional[str]:
             return line
         if not re.fullmatch(rf"(?:(?:open|launch|start|go\s+to)\s+(?:up\s+)?(?:the\s+)?)?{_WA}(?:\s+app)?", t, re.I):
             return None                                 # names WhatsApp, but not a plain "open WhatsApp": the brain
+    if m := _CHAT_WITH.match(t):
+        to = re.sub(r"^(?:a|an|the)\s+", "", (m.group("to") or m.group("to2")).strip(" ,."), flags=re.I)
+        if to and not _NOT_A_NAME.search(to) and len(to) <= 40:
+            return f"whatsapp {quote(to)}\ndone"       # "open Manvita's chat" isn't an app called that
+        return None
     if (m := _OPEN.match(t)) and not _TASKY.search(m.group("name")):
         return f"open {quote(m.group('name').strip())}\ndone"
     return None
