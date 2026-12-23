@@ -81,7 +81,9 @@ def _vocabulary() -> str:
     """Words to expect, so names come out right ("Ramya", "TTD"): Whisper's prompt."""
     words = ["Jarvis", "WhatsApp", "Chrome", "YouTube", "Google"] + ([config.USER_NAME] if config.USER_NAME else [])
     words += [w.strip() for w in config.STT_HINTS.split(",") if w.strip()]
-    return ", ".join(dict.fromkeys(words))[:400]
+    words.append("chat")                    # Dec 22: "open Afzal chat" came out as "chart" (last, so the cut keeps names)
+    joined = ", ".join(dict.fromkeys(words))
+    return joined if len(joined) <= 400 else joined[:400 - len(", chat")].rsplit(",", 1)[0] + ", chat"
 
 
 def _groq(audio) -> tuple:

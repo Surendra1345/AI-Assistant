@@ -189,3 +189,30 @@ def test_opening_an_app_makes_it_where_typing_goes(mac, monkeypatch):
     monkeypatch.setattr(actions, "_run", lambda cmd, timeout=15: NS(returncode=0, stdout="", stderr=""))
     actions.open_target("Notes")
     assert actions.TARGET["app"] == "Notes"
+
+
+# ---------------------------------------------------------------- 3 and 4. opening a chat, "chart" heard for "chat"
+
+@pytest.mark.parametrize("said, line", [
+    ("open the chart with Manvita", 'whatsapp "Manvita"\ndone'),
+    ("open Afzal's chart", 'whatsapp "Afzal"\ndone'),
+    ("open chat with Manvita", 'whatsapp "Manvita"\ndone'),
+    ("open my notes chart in WhatsApp", 'whatsapp "my notes"\ndone'),
+    ("open Afzal chart in WhatsApp", 'whatsapp "Afzal"\ndone'),
+])
+def test_a_chat_opens_without_typing(said, line):
+    assert instant.match(instant.tidy(said)) == line
+
+
+@pytest.mark.parametrize("said", ["open the Nifty chart", "open the sales chart in Excel", "show me the chart of Sensex",
+                                  "open Billboard's top chart"])
+def test_a_real_chart_stays_a_chart(said):
+    assert "chart" in instant.tidy(said)
+    assert not (instant.match(instant.tidy(said)) or "").startswith("whatsapp")
+
+
+def test_chat_is_a_word_to_expect_and_survives_long_hints(monkeypatch):
+    assert hearing._vocabulary().endswith(", chat")
+    monkeypatch.setattr(config, "STT_HINTS", ", ".join(f"Name{i}" for i in range(200)))
+    v = hearing._vocabulary()
+    assert len(v) <= 400 and v.endswith(", chat")
