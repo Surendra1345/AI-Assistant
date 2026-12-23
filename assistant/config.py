@@ -66,6 +66,14 @@ UNSURE_BELOW = float(os.environ.get("UNSURE_BELOW", "-0.75"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
 STT_LANGUAGE = os.environ.get("STT_LANGUAGE", "en")
 MIC_DEVICE = os.environ.get("MIC_DEVICE", "")               # name or number; empty: the Mac's current input
+# Keep the mic stream open while Jarvis runs, so a press never waits for it to open (Dec 22: 4 of ~10 presses came
+# back 0.0-0.2 s). Only the last MIC_PREROLL seconds are held in memory between presses; nothing is saved or sent.
+MIC_WARM = _on("MIC_WARM", "1")
+MIC_PREROLL = float(os.environ.get("MIC_PREROLL", "0.3"))   # seconds from just before the press kept with it
+MIN_PRESS = float(os.environ.get("MIN_PRESS", "0.25"))      # a shorter press is a tap, not a request
+# Contacts: names in ~/Assistant/contacts.txt (and chats WhatsApp opened) go to speech to text as expected words, and a
+# heard name close to a known one ("Manitha" for Manvita) is asked about first. Below this likeness, no question.
+CONTACT_MATCH = float(os.environ.get("CONTACT_MATCH", "0.75"))
 
 # ---- speaking
 SPEAK = _on("SPEAK")

@@ -321,6 +321,42 @@ class Brain:
         finally:
             self._fixes -= 1
 
+    def _check_name(self, p: Command, st: dict):
+        """Check the name in a WhatsApp step against the people Jarvis knows (contacts.py). A nickname becomes the
+        name it stands for; a name close to a known one is asked about first ("Did you mean Manvita?"). Returns the
+        step to run and whether the request stopped here. A name he confirms or gives counts as said by him."""
+        from . import contacts
+        to = p.args.get("to", "")
+        m = contacts.match(to)
+        if m.how in ("known", "unknown") or m.name == to:
+            return p, False
+        if m.how == "alias":
+            self.show(f"  ({to} is {m.name} in your contacts)")
+            st["heard"] += f" {m.name}"
+            return self._with_name(p, m.name), False
+        answer = self.ask(f'Did you mean {m.name}? I heard "{to}".')
+        if answer:
+            st["heard"] += f" {m.name}"
+            return self._with_name(p, m.name), False
+        fix = getattr(answer, "fix", "")
+        if fix and _name_like(fix):
+            name = re.sub(r"(?:'s)?(?:\s+(?:chat|chart|contact))?$", "", fix.strip(" .,!?"), flags=re.I)
+            st["heard"] += f" {name}"
+            return self._with_name(p, name), False
+        if fix:
+            st["fix"], st["halt"] = (p, fix), True
+            st["outcome"].append(f"{p.raw}: not done, corrected to {fix!r}")
+            self.speaker.say("Got it.")
+            st["said"] = True
+            return p, True
+        return p, False                          # "no": the name as heard is right (it's then asked as usual)
+
+    @staticmethod
+    def _with_name(p: Command, name: str) -> Command:
+        args = dict(p.args, to=name)
+        raw = f"whatsapp {quote(name)}" + (f" {quote(args['text'])}" if args.get("text") else "")
+        return Command("whatsapp", args, raw)
+
     def _stopped(self) -> bool:
         return self.cancel is not None and self.cancel.is_set()
 
@@ -360,6 +396,10 @@ class Brain:
         self.show(f"  → {p.raw}")
         verb, _, rest = p.raw.partition(" ")
         pointer.say(f"{verb.title()} {rest}".strip())
+        if p.verb == "whatsapp":
+            p, stopped = self._check_name(p, st)
+            if stopped:
+                return "said"
         said_by_user = st["heard"]
         if p.verb in ("screen", "click"):
             p.args["request"] = said_by_user
