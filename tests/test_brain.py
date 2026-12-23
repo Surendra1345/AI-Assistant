@@ -173,19 +173,27 @@ def test_opening_an_app_is_left_alone():
     assert [e[1] for e in log.events if e[0] == "run"] == ['open "WhatsApp"']
 
 
-def test_earlier_requests_of_this_run_go_along_untrusted_and_expire():
+def test_earlier_requests_go_along_untrusted_and_expire(monkeypatch):
     b, log, chat = make('say "Hi."\n', 'say "Again."\n')
     b.run("search TTD tickets")
     b.run("open that again")
     system = chat.seen[1][0]["content"]
-    assert "Earlier requests in this conversation" in system and "search TTD tickets" in system
+    assert "The conversation so far" in system and "search TTD tickets" in system and "You: Hi." in system
     assert "<<<untrusted" in system
-    b.history = [(time.time() - 3600, "an hour-old request", "x")]
-    assert "an hour-old request" not in b.system() and "Earlier requests" not in b.system()
+    monkeypatch.setattr(time, "time", lambda: 10**10)           # long after: nothing goes along
+    assert "search TTD tickets" not in b.system() and "conversation so far" not in b.system()
 
 
-def test_a_new_brain_knows_nothing_of_an_earlier_run():
-    assert "Earlier requests" not in Brain(None, None, Log(), chat=lambda m: iter([])).system()
+def test_a_new_brain_remembers_the_last_run():
+    """Dec 23: Jarvis forgot context. The conversation is kept in the database, so a restart keeps it."""
+    b, log, chat = make('say "Opened."\n')
+    b.run("open Afzal's chat")
+    later = Brain(None, None, Log(), chat=lambda m: iter([])).system()
+    assert "open Afzal's chat" in later and "Opened." in later
+
+
+def test_a_new_brain_with_nothing_said_has_no_conversation():
+    assert "conversation so far" not in Brain(None, None, Log(), chat=lambda m: iter([])).system()
 
 
 def test_the_ai_unreachable_is_said_plainly():

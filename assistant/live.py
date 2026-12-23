@@ -484,8 +484,10 @@ class Live:
 
 
 def system_prompt() -> str:
+    from . import memory
     user = f" (the user is {config.USER_NAME})" if config.USER_NAME else ""
-    return LIVE_PROMPT.replace("{name}", config.ASSISTANT_NAME).replace("{user}", user)
+    ctx = memory.context()                   # what he asked to remember, and the conversation so far (Dec 23)
+    return LIVE_PROMPT.replace("{name}", config.ASSISTANT_NAME).replace("{user}", user) + (f"\n\n{ctx}" if ctx else "")
 
 
 def run() -> int:
