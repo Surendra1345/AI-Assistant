@@ -83,6 +83,19 @@ Jarvis's own pointer glides to where it acts, with a label for each step. Your m
   opened are remembered too. Known names go to speech to text as words to expect, a nickname becomes the name, and a
   name close to a known one is asked about first: "Did you mean Manvita? I heard "Manitha"."
 
+## Hands-free and staying up
+
+- **"Hey Jarvis":** `pip install -r requirements.txt` adds openWakeWord, which hears "hey Jarvis" on this Mac (no
+  sound is sent anywhere to listen for it). Say "hey Jarvis", hear the Tink, say your request and pause. The key
+  still works the same.
+- **Talking over Jarvis:** say "hey Jarvis" (or press the key) while it talks and it stops at once and listens. While
+  a job runs, it stops after the current step.
+- **Yes or no without the key:** after a question Jarvis listens for the answer for a few seconds (`ANSWER_HANDS_FREE`).
+- **Crash recovery:** `python -m assistant` now runs Jarvis under a small supervisor. If Jarvis crashes it is started
+  again within seconds and says "I'm back"; the error goes to `~/Assistant/crashes.log`. After 5 crashes in 10 minutes
+  it stops and says so. Inside a run, the push-to-talk helper and the mic are started again if they die.
+  `KEEP_ALIVE=0` or `--no-keep-alive` turns the supervisor off.
+
 ## Memory
 
 Jarvis keeps its memory in one SQLite file, `~/Assistant/jarvis.db`, so it lasts when you quit and start it again.

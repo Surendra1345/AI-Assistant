@@ -69,7 +69,7 @@ class Recorder:
         else:
             self._pre.append(block)
             self._pre_len += len(block)
-            keep = int(RATE * max(0.0, config.MIC_PREROLL))
+            keep = int(RATE * max(0.0, config.MIC_PREROLL, config.WAKE_PREROLL if self.listeners else 0.0))
             while self._pre and self._pre_len - len(self._pre[0]) >= keep:
                 self._pre_len -= len(self._pre.popleft())
         for fn in list(self.listeners):
@@ -130,8 +130,9 @@ class Recorder:
 
     # ------------------------------------------------------------ a press
 
-    def start(self) -> bool:
-        """Start recording. False (with self.error) when the microphone can't be opened."""
+    def start(self, preroll: float = None) -> bool:
+        """Start recording, with the last `preroll` seconds from before (MIC_PREROLL unless given). False (with
+        self.error) when the microphone can't be opened."""
         reopened = False
         if self.warm and self._stream is not None and not self.healthy():
             log.info("mic stream gave no sound for %.1f s: opening it again", self._clock() - self._last_audio)
@@ -145,12 +146,24 @@ class Recorder:
                 return False
             self._down_at = self._clock()
             self._first_at = 0.0
-            self._blocks = list(self._pre) if self.warm else []
+            self._blocks = self._before(config.MIC_PREROLL if preroll is None else preroll) if self.warm else []
             self._pre.clear()
             self._pre_len = 0
             self._recording = True
         self.last = {"reopened": reopened}
         return True
+
+    def _before(self, seconds: float) -> list:
+        want, got, out = int(RATE * max(0.0, seconds)), 0, []
+        for block in reversed(self._pre):
+            if got >= want:
+                break
+            out.append(block)
+            got += len(block)
+        return out[::-1]
+
+    def recording(self) -> bool:
+        return self._recording
 
     def stop(self, tail: float = 0.25):
         """Stop and return what was recorded (16 kHz mono float32)."""

@@ -4,11 +4,12 @@
     the brain writes command lines -> each runs through the safety gate as soon as it's written -> `say` lines are
     spoken while the rest is still being written
 
-No wake word, no always-on microphone: holding the key is how Jarvis knows you're talking to it.
+Holding the key, or saying "hey Jarvis" (wake.py), is how Jarvis knows you're talking to it.
 """
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import re
 import subprocess
@@ -70,9 +71,12 @@ class Inputs:
         self.busy = threading.Event()            # a request is being worked on
         self.cancel = threading.Event()          # stop it between steps (the key pressed, or "stop" typed)
         self.asking = False                      # a yes/no question is open: the key answers it, doesn't stop
+        self.wake = None                         # wake.WakeWord when "hey Jarvis" is on
 
     # hotkey callbacks (the helper's thread)
     def down(self):
+        if self.wake is not None:
+            self.wake.paused = True              # holding the key: no wake word inside the request
         self.speaker.stop()                      # pressing the key while it talks stops it, so you can talk
         # The app in front when he starts talking is where "type ..." goes (Dec 22: it went into Terminal). Read in
         # the background so the recording isn't held up.
@@ -88,6 +92,64 @@ class Inputs:
     def up(self):
         self.held.clear()
         self.events.put(("up", None))
+
+    # the wake word (the mic's thread)
+    def woke(self):
+        """"Hey Jarvis": like pressing the key. It stops Jarvis talking at once (talking over it) and stops a job
+        between steps, then the next thing said is recorded until a pause."""
+        if self.held.is_set() or self.recorder.recording():
+            return
+        self.speaker.stop()
+        if self.busy.is_set() and not self.asking:
+            self.cancel.set()
+            print("  (stopping after this step)", flush=True)
+        threading.Thread(target=lambda: actions.remember(actions.front_app()), daemon=True).start()
+        self.events.put(("wake", "hey Jarvis"))
+
+    def listen_for_answer(self):
+        """After a yes/no question: listen for the answer with no wake word or key (ANSWER_HANDS_FREE)."""
+        self.events.put(("wake", "answer"))
+
+    def _hands_free(self, why: str):
+        """Record from now until he pauses. (words, sureness), or None when nothing was said."""
+        from . import wake
+        if self.wake is not None:
+            self.wake.paused = True
+        try:
+            if why == "hey Jarvis":
+                wake.chime()
+            print("  ● listening" + (" (heard hey Jarvis)" if why == "hey Jarvis" else " for your answer")
+                  + ", pause when you're done", flush=True)
+            ep, done, result = wake.Endpointer(), threading.Event(), {}
+
+            def listen(block):
+                if not done.is_set() and (r := ep.feed(block)):
+                    result["r"] = r
+                    done.set()
+            if not self.recorder.start(preroll=config.WAKE_PREROLL if why == "hey Jarvis" else 0.0):
+                print(f"  (the microphone didn't open: {self.recorder.error})", flush=True)
+                return None
+            self.recorder.listeners.append(listen)
+            try:
+                done.wait(config.WAKE_MAX_SECONDS + 2)
+            finally:
+                self.recorder.listeners.remove(listen)
+            audio = self.recorder.stop(tail=0.1)
+        finally:
+            if self.wake is not None:
+                self.wake.paused = False
+        if result.get("r") != "done":
+            print("  (heard nothing after that)" if why == "hey Jarvis" else "  (no answer heard)", flush=True)
+            return None
+        try:
+            words, sure = hearing.hear(audio)
+        except hearing.HearingError as e:
+            print(f"  (couldn't turn that into words: {e})", flush=True)
+            return None
+        if not words:
+            print(f"  (didn't catch any words: {hearing.last_why['text'] or 'no words in it'})", flush=True)
+            return None
+        return words, sure
 
     def start_typing(self):
         if not sys.stdin or not sys.stdin.isatty():
@@ -117,15 +179,25 @@ class Inputs:
                 return None
             if kind == "typed":
                 return ("typed", value, 0.0)
+            if kind == "wake":
+                got = self._hands_free(value)
+                if got is None:
+                    continue
+                return ("said", got[0], got[1])
             if kind == "down":
                 print("  ● listening, let go when you're done", flush=True)
+                later = []
                 while True:                          # wait for the release (typed lines meanwhile come after)
                     k, v = self.events.get()
                     if k == "up":
                         break
                     if k == "typed":
-                        self.events.put((k, v))
+                        later.append((k, v))
+                for item in later:
+                    self.events.put(item)
                 audio = self.recorder.stop()
+                if self.wake is not None:
+                    self.wake.paused = False
                 short, skip = self.recorder.why_empty(audio)
                 if skip:                             # a tap, or the mic sent nothing: not worth sending anywhere
                     print(f"  (didn't catch any words: {short})", flush=True)
@@ -158,6 +230,8 @@ def make_ask(inputs: Inputs, speaker: Speaker):
               flush=True)
         speaker.say(question, show=False)
         speaker.wait(20)
+        if inputs.wake is not None and config.ANSWER_HANDS_FREE:
+            inputs.listen_for_answer()               # say yes or no with no key or wake word
         for attempt in range(2):
             got = inputs.next(timeout=config.CONFIRM_TIMEOUT)
             if got is None:
@@ -173,6 +247,9 @@ def make_ask(inputs: Inputs, speaker: Speaker):
                 return how == "yes"
             if attempt == 0:
                 speaker.say("Yes or no?")
+                if inputs.wake is not None and config.ANSWER_HANDS_FREE:
+                    speaker.wait(10)
+                    inputs.listen_for_answer()
         return False
     return ask
 
@@ -238,8 +315,70 @@ def offer_mic_level(ask, speaker):
         print("  (left as it is; say 'turn up my mic' any time)")
 
 
+def start_wake_word(inputs: Inputs, recorder: Recorder, speaker: Speaker) -> None:
+    """ "Hey Jarvis" (wake.py), when WAKE_WORD is on: heard on this Mac, nothing is sent to listen for it."""
+    if not config.WAKE_WORD:
+        print("- \"Hey Jarvis\" is off: pip install openwakeword (or set WAKE_WORD=1) to talk without the key")
+        return
+    from . import wake
+    w = wake.WakeWord(inputs.woke, talking=speaker.speaking)
+    if not w.start():
+        print(f"! \"Hey Jarvis\" is off: {w.error}")
+        return
+    inputs.wake = w
+    recorder.listeners.append(w.feed)
+    print("✓ Hands-free: say \"hey Jarvis\", then your request, and pause. Say it while I talk to stop me.")
+
+
+def watchdog(inputs: Inputs, recorder: Recorder, hk_box: dict, stop: threading.Event, every: float = 5.0):
+    """Crash recovery inside a run: the push-to-talk helper and the microphone are started again if they die, so
+    Jarvis never goes deaf while it looks alive. (A crash of Jarvis itself is caught by supervisor.py.)"""
+    while not stop.wait(every):
+        try:
+            hk = hk_box.get("hk")
+            if hk is not None and not hk.alive() and not inputs.held.is_set():
+                log.warning("push to talk helper stopped (%s): starting it again", hk.error or "no reason")
+                print("  (push to talk stopped; starting it again)", flush=True)
+                hk.stop()
+                again = hotkey.Hotkey(hk.combo, inputs.down, inputs.up)
+                why = again.start()
+                hk_box["hk"] = None if why else again
+                if why:
+                    print(f"  (push to talk didn't come back: {why}. Typing still works.)", flush=True)
+            if recorder.warm and recorder._stream is not None and not recorder.recording() and not recorder.healthy():
+                log.warning("mic stream gave no sound: opening it again")
+                recorder.reopen()
+        except Exception:
+            log.exception("watchdog")
+
+
+def crash_log():
+    """Hard crashes (a crash inside the audio library) and errors in any thread go to ~/Assistant/crashes.log."""
+    import faulthandler
+    try:
+        f = open(config.HOME / "crashes.log", "a")
+        faulthandler.enable(file=f)
+
+        def thread_died(args):
+            log.error("a thread died: %s", args.exc_value, exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        threading.excepthook = thread_died
+
+        def crashed(kind, value, tb):
+            import traceback
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(kind, value, tb)))
+            f.flush()
+            sys.__excepthook__(kind, value, tb)
+        sys.excepthook = crashed
+    except Exception:
+        pass
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    from . import supervisor
+    if supervisor.wanted(argv):
+        return supervisor.run(argv)               # restarts Jarvis if it crashes (KEEP_ALIVE=0 to turn off)
+    argv = [a for a in argv if a != "--no-keep-alive"]
     if "--ptt-test" in argv:
         return hotkey.main()
     if "--import-contacts" in argv:
@@ -254,6 +393,7 @@ def main(argv=None) -> int:
         pass
     logging.basicConfig(filename=str(config.HOME / "jarvis.log") if config.HOME.exists() else None,
                         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    crash_log()
     speaker = Speaker()
     recorder = Recorder()
     inputs = Inputs(speaker, recorder)
@@ -265,6 +405,9 @@ def main(argv=None) -> int:
             print("✓ Microphone: ready before you press (MIC_WARM=1; only the last moment is kept between presses)")
         else:
             print(f"! The microphone didn't open: {recorder.error}. I'll try again when you press the key.")
+        start_wake_word(inputs, recorder, speaker)
+    elif config.WAKE_WORD and "--type" not in argv:
+        print("- \"Hey Jarvis\" needs the mic kept open: set MIC_WARM=1 (it's 0 in .env)")
     hk = None
     if "--type" not in argv:
         hk = hotkey.Hotkey(hotkey.combo(), inputs.down, inputs.up)
@@ -274,6 +417,8 @@ def main(argv=None) -> int:
             hk = None
         else:
             inputs.display = hk.shortcut.display
+    hk_box, stop_watch = {"hk": hk}, threading.Event()
+    threading.Thread(target=watchdog, args=(inputs, recorder, hk_box, stop_watch), daemon=True, name="watchdog").start()
     pointer.warm()
     ask = make_ask(inputs, speaker)
     brain = Brain(execute, ask, speaker)
@@ -285,6 +430,8 @@ def main(argv=None) -> int:
     offer_mic_level(ask, speaker)
     how = f"Hold {inputs.display} and talk, let go when you're done" if hk else "Type a request and press Enter"
     print(f"Ready. {how}. Or type a request. Say or type 'quit' to stop.")
+    if os.environ.get("JARVIS_RESTARTED"):
+        speaker.say("I'm back. I restarted after a crash.")
     try:
         while True:
             got = inputs.next()
@@ -329,10 +476,11 @@ def main(argv=None) -> int:
         print("\nBye.")
         return 0
     finally:
+        stop_watch.set()
         speaker.stop()
         recorder.close()
-        if hk is not None:
-            hk.stop()
+        if hk_box.get("hk") is not None:
+            hk_box["hk"].stop()
 
 
 if __name__ == "__main__":
