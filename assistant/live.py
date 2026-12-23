@@ -522,10 +522,15 @@ def run() -> int:
     brain = Brain(jarvis.execute, ask, quiet)
     jarvis.SCREEN["brain"] = ScreenBrain(jarvis.execute, ask, quiet)
 
+    boss = None
+    if config.BOSS:
+        from .agents.boss import Boss
+        boss = Boss(jarvis.execute, ask, quiet, screen_brain=jarvis.SCREEN["brain"], background=False)
+
     def act(request: str, heard: str) -> str:
         quiet.lines = []
         # The gate goes by what he actually said (Gemini's transcript of his voice), never by Gemini's own wording.
-        outcome = brain.run(request, heard=heard)
+        outcome = boss.handle(request, heard=heard) if boss is not None else brain.run(request, heard=heard)
         said = " ".join(quiet.lines)
         return f"{said} ({outcome})" if said else outcome
 

@@ -137,3 +137,8 @@ ANSWER_HANDS_FREE = _on("ANSWER_HANDS_FREE")      # after a yes/no question, lis
 # ---- staying up (supervisor.py)
 KEEP_ALIVE = _on("KEEP_ALIVE")                    # start Jarvis again when it crashes
 RESTART_LIMIT = int(os.environ.get("RESTART_LIMIT", "5"))    # crashes within 10 minutes before it gives up
+
+# ---- the boss agent (agents/): a router hands each request to one worker; BOSS=0 keeps the single brain
+BOSS = _on("BOSS", "0")                                    # off until tested on the Mac; python -m assistant --boss
+CODER_DIR = os.environ.get("CODER_DIR", "")                # a repo folder: the Coder runs Claude Code there (plan mode)
+CODER_TIMEOUT = int(os.environ.get("CODER_TIMEOUT", "600"))
