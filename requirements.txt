@@ -5,3 +5,4 @@ sounddevice>=0.4.7
 numpy>=1.26
 faster-whisper>=1.0      # hearing on this Mac when there's no Groq key (or Groq is unreachable)
 websockets>=13.0       # Live mode (python -m assistant --live): the Gemini Live connection
+openwakeword>=0.4     # "hey Jarvis" heard on this Mac (WAKE_WORD=1); runs on the CPU, nothing is sent

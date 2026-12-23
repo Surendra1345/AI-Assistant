@@ -111,3 +111,29 @@ LIVE_BARGE_IN = _on("LIVE_BARGE_IN", "0")   # 1 with headphones: talk over Gemin
 MEMORY_TURNS = int(os.environ.get("MEMORY_TURNS", "12"))       # earlier requests sent along with each new one
 MEMORY_MINUTES = float(os.environ.get("MEMORY_MINUTES", "180"))  # ...from at most this long ago
 MEMORY_FACTS = int(os.environ.get("MEMORY_FACTS", "30"))       # facts he asked to remember, sent with each request
+
+# ---- hands-free (wake.py): "hey Jarvis" instead of the key, and talking over Jarvis
+def _wake_default() -> str:
+    try:
+        import importlib.util
+        return "1" if importlib.util.find_spec("openwakeword") else "0"
+    except Exception:
+        return "0"
+
+
+WAKE_WORD = _on("WAKE_WORD", _wake_default())                # on when openwakeword is installed (needs MIC_WARM=1)
+WAKE_MODEL = os.environ.get("WAKE_MODEL", "hey_jarvis")
+WAKE_THRESHOLD = float(os.environ.get("WAKE_THRESHOLD", "0.5"))            # 0..1: higher = fewer false wakes
+WAKE_THRESHOLD_TALKING = float(os.environ.get("WAKE_THRESHOLD_TALKING", "0.7"))   # while Jarvis talks (its own voice)
+WAKE_COOLDOWN = float(os.environ.get("WAKE_COOLDOWN", "2"))                 # seconds before it can wake again
+WAKE_PREROLL = float(os.environ.get("WAKE_PREROLL", "0.8"))                 # seconds before the wake kept with it
+WAKE_SILENCE = float(os.environ.get("WAKE_SILENCE", "0.9"))                 # a pause this long ends the request
+WAKE_MAX_SECONDS = float(os.environ.get("WAKE_MAX_SECONDS", "15"))
+WAKE_START_SECONDS = float(os.environ.get("WAKE_START_SECONDS", "5"))       # say something within this long
+WAKE_SPEECH_DBFS = float(os.environ.get("WAKE_SPEECH_DBFS", "-58"))         # quieter than this is never speech
+WAKE_CHIME = _on("WAKE_CHIME")                                               # a Tink when it starts listening
+ANSWER_HANDS_FREE = _on("ANSWER_HANDS_FREE")      # after a yes/no question, listen for the answer with no wake word
+
+# ---- staying up (supervisor.py)
+KEEP_ALIVE = _on("KEEP_ALIVE")                    # start Jarvis again when it crashes
+RESTART_LIMIT = int(os.environ.get("RESTART_LIMIT", "5"))    # crashes within 10 minutes before it gives up
