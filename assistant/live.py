@@ -67,15 +67,17 @@ def ws_url(base: str = None) -> str:
     return f"wss://{host}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 
-def setup_message(system: str, model: str = None, handle: Optional[str] = None, barge_in: bool = None) -> dict:
+def setup_message(system: str, model: str = None, handle: Optional[str] = None, barge_in: bool = None,
+                  tools: list = None, voice: str = None) -> dict:
     model = model or config.GEMINI_LIVE_MODEL
     barge_in = config.LIVE_BARGE_IN if barge_in is None else barge_in
+    voice = config.LIVE_VOICE if voice is None else voice
     setup = {
         "model": model if model.startswith("models/") else f"models/{model}",
         "generationConfig": {"responseModalities": ["AUDIO"], **({"speechConfig": {"voiceConfig": {
-            "prebuiltVoiceConfig": {"voiceName": config.LIVE_VOICE}}}} if config.LIVE_VOICE else {})},
+            "prebuiltVoiceConfig": {"voiceName": voice}}}} if voice else {})},
         "systemInstruction": {"parts": [{"text": system}]},
-        "tools": [{"functionDeclarations": TOOLS}],
+        "tools": [{"functionDeclarations": TOOLS if tools is None else tools}],
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
         "realtimeInputConfig": {
