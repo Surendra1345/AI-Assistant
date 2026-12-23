@@ -69,7 +69,13 @@ MIC_DEVICE = os.environ.get("MIC_DEVICE", "")               # name or number; em
 
 # ---- speaking
 SPEAK = _on("SPEAK")
-TTS_VOICE = os.environ.get("TTS_VOICE", "")                 # a macOS voice name ("Samantha"); empty: the Mac's default
+# Jarvis's voice: macOS voices to try, comma separated; the first one installed on this Mac is used (Dec 23: "change
+# the voice of the Jarvis to like Ira"). Ava (Premium) is the most natural Mac voice; download it in System Settings >
+# Accessibility > Spoken Content > System voice > Manage Voices. For a deeper voice set TTS_VOICE=Evan (Enhanced).
+# None installed: the Mac's default voice.
+TTS_VOICE = os.environ.get("TTS_VOICE", "Ava (Premium), Ava (Enhanced), Zoe (Premium), Samantha (Enhanced)")
+# Live mode's voice (a Gemini voice name). Sulafat is Google's "warm" voice; Achird is its "friendly" one. Empty: Gemini's default.
+LIVE_VOICE = os.environ.get("LIVE_VOICE", "Sulafat")
 TTS_RATE = int(os.environ.get("TTS_RATE", "190"))           # words a minute
 
 # ---- acting

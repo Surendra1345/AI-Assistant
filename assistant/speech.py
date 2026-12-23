@@ -4,10 +4,36 @@ Pressing the push-to-talk key, or saying "stop", cuts it off."""
 from __future__ import annotations
 
 import queue
+import re
 import subprocess
 import threading
 
 from . import config, macos
+
+
+_installed: "set[str] | None" = None
+
+
+def installed_voices() -> "set[str]":
+    """The voices `say -v ?` lists on this Mac, by name ("Ava (Premium)"). Read once."""
+    global _installed
+    if _installed is None:
+        try:
+            out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=10).stdout
+        except Exception:
+            out = ""
+        _installed = {m.group(1) for m in re.finditer(r"^(.+?)\s+[a-z]{2,3}[_-][A-Za-z0-9]+\s+#", out, re.M)}
+    return _installed
+
+
+def pick_voice(wanted: str, installed: "set[str] | None" = None) -> str:
+    """The first of the comma-separated voices that's installed, or "" (the Mac's default), so a voice that isn't
+    downloaded never leaves Jarvis silent: `say -v` with an unknown voice says nothing."""
+    names = [n.strip() for n in (wanted or "").split(",") if n.strip()]
+    if not names:
+        return ""
+    have = installed_voices() if installed is None else installed
+    return next((n for n in names if n in have), "")
 
 
 class Speaker:
@@ -59,7 +85,8 @@ class Speaker:
     def _say_process(self, text: str):
         if not macos.IS_MAC:
             return None
-        cmd = ["say", "-r", str(config.TTS_RATE)] + (["-v", config.TTS_VOICE] if config.TTS_VOICE else []) + [text]
+        voice = pick_voice(config.TTS_VOICE)
+        cmd = ["say", "-r", str(config.TTS_RATE)] + (["-v", voice] if voice else []) + [text]
         return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _loop(self):
