@@ -277,9 +277,13 @@ class Live:
                     words = ""
                 if words:
                     print(f"  You: {words}", flush=True)
-                    answer = hearing.yes_or_no(words)
-                    if answer is not None:
-                        return answer
+                    how, fix = hearing.read_answer(words)
+                    if how == "fix":                     # "no, Manvita": not done, and redone with the right words
+                        print(f"  (that's a correction, so I won't do it as asked: {fix})", flush=True)
+                        from .gate import Correction
+                        return Correction(fix)
+                    if how != "unclear":
+                        return how == "yes"
                 if attempt == 0:
                     self.speaker.say("Yes or no?")
                     self.speaker.wait(5)

@@ -231,3 +231,46 @@ def yes_or_no(text: str):
     if _NO.match(s) or re.search(r"\b(?:no|not|don't|dont|cancel|stop|wait)\b", s):
         return False
     return True if _YES.match(s) else None
+
+
+# ---------------------------------------------------------------- an answer that corrects the question
+# Dec 22: Jarvis heard "Manvita" as "Manitha" and asked 'Type "Ok" to Manitha in WhatsApp?'. He said the right name,
+# Jarvis took that as "not a yes or no", asked "Yes or no?", and his yes then went to Manitha. Now anything with real
+# words in it that isn't a plain yes or no is a correction: the step is not done, and the words go back to the
+# request (and it is asked about again before anything is typed or sent).
+
+_FILLER = {"uh", "um", "umm", "hmm", "hm", "er", "erm", "ah", "eh", "huh", "what", "sorry", "pardon", "maybe",
+           "repeat", "again", "come", "say", "hello", "hey", "jarvis", "please", "ok", "okay", "so", "the", "a",
+           "wait", "i", "don't", "dont", "know", "not", "sure", "well", "hmmm", "huh?", "one", "sec", "second"}
+_YES_WORDS = {"y", "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "haan", "ha", "ji", "jarvis"}
+_NEGATION = re.compile(r"\b(?:no|not|don'?t|dont|cancel|stop|never|nahi|na)\b", re.I)
+_NO_LEAD = re.compile(r"^\W*(?:no+|nope|nah|wrong|that'?s\s+wrong|that\s+is\s+wrong|wait|nahi|sorry)\b[\s,.!;:-]*",
+                      re.I)
+_YES_LEAD = re.compile(r"^\W*(?:yes|yeah|yep|ok|okay|sure)\b[\s,.!;:-]*(?:but\s+)?", re.I)
+_NOT_X = re.compile(r"^not\s+[^,.;]+[,.;]+\s*", re.I)                # "not Manitha, Manvita"
+_X_NOT = re.compile(r"[,;.]?\s+not\s+[^,.;]+[.!]?$", re.I)          # "Manvita, not Manitha"
+_FIX_LEAD = re.compile(r"^(?:i\s+said|i\s+meant|i\s+mean|it'?s|it\s+is|its|the\s+name\s+is|name\s+is|"
+                       r"(?:send|type|give)\s+it\s+to|send\s+to|to|actually|rather|instead|i\s+want)\s+", re.I)
+
+
+def read_answer(text: str) -> tuple:
+    """How an answer to a yes or no question reads: ("yes", ""), ("no", ""), ("fix", what to do instead, in the
+    words as said) or ("unclear", "") for a sound or a filler word, which is worth asking again."""
+    yn = yes_or_no(text)
+    if yn is True or (yn is None and _norm(text) and set(_norm(text).split()) <= _YES_WORDS):
+        return ("yes", "")                              # "yes", "yes yes", "okay sure"
+    raw = " ".join(collapse_repeats(text or "").split()).strip(" \"'")
+    rest, prev = raw, None
+    while rest != prev:                                 # peel "no, wait, not Manitha, I said ..." off the front
+        prev = rest
+        rest = _NO_LEAD.sub("", rest)
+        rest = _YES_LEAD.sub("", rest) if yn is None else rest
+        rest = _NOT_X.sub("", rest)
+        rest = _FIX_LEAD.sub("", rest)
+    rest = _X_NOT.sub("", rest).strip(" ,.!?;:\"'")
+    content = [w for w in _norm(rest).split() if w not in _FILLER]
+    if yn is False and (not content or _NEGATION.search(rest)):
+        return ("no", "")                               # "no", "no, wait", "don't send it"
+    if not content:
+        return ("no", "") if yn is False else ("unclear", "")
+    return ("fix", rest)
