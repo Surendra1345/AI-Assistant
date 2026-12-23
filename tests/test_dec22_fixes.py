@@ -120,3 +120,72 @@ def test_a_correction_to_did_you_say_becomes_the_request(monkeypatch):
     monkeypatch.setattr(main, "offer_mic_level", lambda a, s: None)
     main.main(["--type"])
     assert ran == [("send hi to Manvita on WhatsApp", None)]
+
+
+# ---------------------------------------------------------------- 2. "type" never lands in Terminal
+
+@pytest.fixture
+def mac(monkeypatch):
+    """A pretend Mac: `front` is the app in front; activating an app brings it to the front."""
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
+    monkeypatch.setattr(actions.time, "sleep", lambda s: None)
+    monkeypatch.setitem(actions.TARGET, "app", None)
+    state = {"front": "Terminal", "typed": [], "activated": [], "stuck": False}
+
+    def osascript(script, *args, timeout=None):
+        if "frontmost" in script:
+            return state["front"]
+        if "activate" in script:
+            state["activated"].append(args[0])
+            if not state["stuck"]:
+                state["front"] = args[0]
+            return ""
+        state["typed"].append((state["front"], args[0] if args else script))
+        return ""
+    monkeypatch.setattr(macos, "osascript", osascript)
+    return state
+
+
+def test_typing_with_terminal_in_front_goes_to_the_app_he_was_using(mac):
+    actions.remember("Google Chrome")
+    r = actions.type_text("hello")
+    assert r.ok and mac["activated"] == ["Google Chrome"]
+    assert mac["typed"] == [("Google Chrome", "hello")] and "Google Chrome" in r.text
+
+
+def test_typing_with_no_app_known_types_nothing_and_says_why(mac):
+    r = actions.type_text("ls -la\n")
+    assert not r.ok and "Terminal is in front" in r.text and mac["typed"] == []
+
+
+def test_typing_stops_when_the_app_wont_come_forward(mac):
+    actions.remember("Safari")
+    mac["stuck"] = True
+    r = actions.type_text("hello")
+    assert not r.ok and "couldn't bring Safari" in r.text and mac["typed"] == []
+
+
+def test_keys_never_go_to_terminal_either(mac):
+    r = actions.press(["return"])
+    assert not r.ok and mac["typed"] == []
+
+
+def test_typing_in_another_app_in_front_types_there_and_remembers_it(mac):
+    mac["front"] = "Notes"
+    assert actions.type_text("hi").ok and mac["typed"] == [("Notes", "hi")] and mac["activated"] == []
+    assert actions.TARGET["app"] == "Notes"
+
+
+def test_terminal_is_never_remembered(mac):
+    actions.remember("Google Chrome")
+    actions.remember("Terminal")
+    actions.remember("iTerm2")
+    assert actions.TARGET["app"] == "Google Chrome"
+
+
+def test_opening_an_app_makes_it_where_typing_goes(mac, monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(actions, "_run", lambda cmd, timeout=15: NS(returncode=0, stdout="", stderr=""))
+    actions.open_target("Notes")
+    assert actions.TARGET["app"] == "Notes"

@@ -143,7 +143,7 @@ def test_keys(monkeypatch):
     monkeypatch.setattr(macos, "IS_MAC", True)
     monkeypatch.setattr(macos, "accessibility_ok", lambda *a, **k: True)
     scripts = []
-    monkeypatch.setattr(macos, "osascript", lambda s, *a, **k: scripts.append(s) or "")
+    monkeypatch.setattr(macos, "osascript", lambda s, *a, **k: "" if "frontmost" in s else scripts.append(s) or "")
     actions.press(["cmd", "t"])
     actions.press(["return"])
     actions.press(["cmd", "shift", "left"])

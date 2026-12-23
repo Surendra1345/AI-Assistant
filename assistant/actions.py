@@ -126,6 +126,7 @@ def open_target(target: str, browser: Optional[str] = None) -> Result:
         url = web_address(target)
         app, note = pick_browser(browser)
         if app is not None and _run(["open", "-a", app, url]).returncode == 0:
+            remember(app)
             point_at_window(PROCESS_NAMES.get(app, app), f"Opened {_host(url)}", "page")
             return Result(True, f"{note}Opened {_host(url)} in {app}.")
         if _run(["open", url]).returncode != 0:
@@ -142,6 +143,7 @@ def open_target(target: str, browser: Optional[str] = None) -> Result:
         if found is None or _run(["open", "-a", found]).returncode != 0:
             return Result(False, f"There's no app called {name} on this Mac.")
         name = found
+    remember(name)
     point_at_window(name, f"Opened {name}", "center", wait=0.6)
     return Result(True, f"Opened {name}.")
 
@@ -223,6 +225,7 @@ def search(query: str, site: str = "google", browser: Optional[str] = None) -> R
     if not query:
         return Result(False, "Nothing to search for.")
     app, note = pick_browser(browser)
+    remember(app)
     if app is not None and site == "google" and type_in_browser(app, query):
         pointer.say(f"Searching Google for {query}")
         return Result(True, f"{note}Searched Google for {query} in {app}.")
@@ -406,19 +409,89 @@ def _accessibility() -> Result | None:
     return None
 
 
+# ---------------------------------------------------------------- where typing goes
+# Dec 22: "type ..." went into Terminal, because Terminal (where Jarvis runs, and where he types requests) was in
+# front. Typing or pressing keys never goes into the window Jarvis runs in: the app he was last working in comes
+# forward first (the app in front when he pressed the talk key, or the last one Jarvis opened or used), and with
+# none known, nothing is typed and he's asked which app. Typing into Terminal can also run a command line.
+
+_HOSTS = {"terminal", "iterm", "iterm2", "warp", "alacritty", "kitty", "wezterm", "wezterm-gui", "ghostty", "hyper",
+          "python", "python3", "jarvis"}
+TARGET = {"app": None}
+_ACTIVATE = """on run argv
+  tell application (item 1 of argv) to activate
+end run"""
+
+
+def front_app() -> str:
+    """The name of the app in front, or "" when it can't be read."""
+    if not macos.IS_MAC:
+        return ""
+    try:
+        return macos.osascript('tell application "System Events" to get name of first process whose frontmost is true',
+                               timeout=5).strip()
+    except Exception:
+        return ""
+
+
+def is_host(app: str) -> bool:
+    """Is this the app Jarvis itself runs in (Terminal and the like)?"""
+    return (app or "").strip().lower() in _HOSTS
+
+
+def remember(app: Optional[str]) -> None:
+    """The app he is working in, for typing and keys. Terminal and the like are never remembered."""
+    if app and not is_host(app):
+        TARGET["app"] = app
+
+
+def _into_target(what: str) -> Result | None:
+    """Bring the app he was working in to the front when the window Jarvis runs in is there. None when typing can go
+    ahead, else why it didn't."""
+    front = front_app()
+    if not front:
+        return None                                  # can't tell: as before
+    if not is_host(front):
+        remember(front)
+        return None
+    app = TARGET["app"]
+    if not app:
+        return Result(False, f"{front} is in front, and that's where I run, so I didn't {what} there. "
+                             "Say which app first, like \"open Chrome\", or click into it and ask again.")
+    try:
+        macos.osascript(_ACTIVATE, app, timeout=5)
+    except Exception:
+        pass
+    for _ in range(20):                              # up to 2 s for it to come to the front
+        time.sleep(0.1)
+        now = front_app()
+        if now and not is_host(now):
+            print(f"  ({app} brought to the front to {what} there, not in {front})", flush=True)
+            time.sleep(0.15)
+            return None
+    return Result(False, f"I couldn't bring {app} to the front, so I didn't {what} into {front}.")
+
+
 def type_text(text: str) -> Result:
     if (no := _accessibility()) is not None:
         return no
+    if (no := _into_target("type")) is not None:
+        return no
     for i, line in enumerate(text.split("\n")):
+        if i and is_host(front_app()):
+            return Result(False, "You switched to Terminal while I was typing, so I stopped.")
         if i:
             macos.osascript('tell application "System Events" to key code 36')
         if line:
             macos.osascript(_TYPE, line)
-    return Result(True, f"Typed {len(text)} characters.")
+    where = front_app()
+    return Result(True, f"Typed {len(text)} characters" + (f" in {where}." if where else "."))
 
 
 def press(keys: list) -> Result:
     if (no := _accessibility()) is not None:
+        return no
+    if (no := _into_target(f"press {'+'.join(keys)}")) is not None:
         return no
     mods = [_MODS[k] for k in keys if k in _MODS]
     main = [k for k in keys if k not in _MODS and k != "fn"]
@@ -830,6 +903,7 @@ def whatsapp(to: str, text: str = "") -> Result:
     failed, _how = _open_chat(to)
     if failed is not None:
         return failed
+    remember("WhatsApp")
     if not text:
         return Result(True, f"Opened {to}'s chat in WhatsApp.")
 

@@ -74,6 +74,9 @@ class Inputs:
     # hotkey callbacks (the helper's thread)
     def down(self):
         self.speaker.stop()                      # pressing the key while it talks stops it, so you can talk
+        # The app in front when he starts talking is where "type ..." goes (Dec 22: it went into Terminal). Read in
+        # the background so the recording isn't held up.
+        threading.Thread(target=lambda: actions.remember(actions.front_app()), daemon=True).start()
         if self.busy.is_set() and not self.asking:
             self.cancel.set()                    # and stops a job on the screen between steps
             print("  (stopping after this step)", flush=True)
