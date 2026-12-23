@@ -142,3 +142,22 @@ RESTART_LIMIT = int(os.environ.get("RESTART_LIMIT", "5"))    # crashes within 10
 BOSS = _on("BOSS", "0")                                    # off until tested on the Mac; python -m assistant --boss
 CODER_DIR = os.environ.get("CODER_DIR", "")                # a repo folder: the Coder runs Claude Code there (plan mode)
 CODER_TIMEOUT = int(os.environ.get("CODER_TIMEOUT", "600"))
+
+# ---- away mode and the call agent (away.py, callwatch.py, callagent.py, alerts.py)
+CALL_ANSWER = _on("CALL_ANSWER", "0")              # 0 = away mode only logs WhatsApp calls; 1 = the call agent answers
+CALL_ANSWER_AFTER = float(os.environ.get("CALL_ANSWER_AFTER", "12"))   # seconds of ringing (about 2-4 rings) first
+CALL_MAX_SECONDS = float(os.environ.get("CALL_MAX_SECONDS", "120"))    # the call agent ends politely after this
+CALL_POLL = float(os.environ.get("CALL_POLL", "1"))                    # how often WhatsApp is checked for a ring
+CALL_REPEAT_MINUTES = float(os.environ.get("CALL_REPEAT_MINUTES", "5"))   # calling again within this is urgent
+CALL_IN_DEVICE = os.environ.get("CALL_IN_DEVICE", "BlackHole 2ch")     # WhatsApp's speaker goes here; Jarvis hears it
+CALL_OUT_DEVICE = os.environ.get("CALL_OUT_DEVICE", "BlackHole 16ch")  # Jarvis speaks here; WhatsApp's microphone
+CALL_LIVE_MODEL = os.environ.get("CALL_LIVE_MODEL", "") or GEMINI_LIVE_MODEL
+CALL_VOICE = os.environ.get("CALL_VOICE", "") or LIVE_VOICE
+CALL_ACCEPT_LABELS = [x.strip() for x in os.environ.get("CALL_ACCEPT_LABELS", "Accept,Answer").split(",") if x.strip()]
+CALL_DECLINE_LABELS = [x.strip() for x in os.environ.get("CALL_DECLINE_LABELS", "Decline,Reject").split(",") if x.strip()]
+CALL_END_LABELS = [x.strip() for x in os.environ.get("CALL_END_LABELS", "End,End call,Leave,Hang up").split(",")
+                   if x.strip()]
+# Urgent alerts to his phone with ntfy (free app). NTFY_TOPIC is like a password: a long random name.
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
+NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh")
+NTFY_TOKEN = os.environ.get("NTFY_TOKEN", "")     # only if the topic is protected with ntfy's access control

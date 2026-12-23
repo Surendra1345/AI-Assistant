@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import actions, config, gate, gemini, hearing, hotkey, instant, macos, pointer
+from . import actions, away, config, gate, gemini, hearing, hotkey, instant, macos, pointer
 from .brain import Brain
 from .screen_brain import ScreenBrain
 from .commands import Command
@@ -352,6 +352,16 @@ def watchdog(inputs: Inputs, recorder: Recorder, hk_box: dict, stop: threading.E
             log.exception("watchdog")
 
 
+def start_call_watch(inputs: Inputs):
+    """Away mode's call watcher (callwatch.py). It only looks at WhatsApp while away mode is on."""
+    from . import callwatch
+    answer = None
+    if config.CALL_ANSWER:
+        from . import callagent
+        answer = callagent.answer
+    callwatch.Watcher(preempt=inputs.cancel.set, answer_fn=answer).start()
+
+
 def crash_log():
     """Hard crashes (a crash inside the audio library) and errors in any thread go to ~/Assistant/crashes.log."""
     import faulthandler
@@ -381,6 +391,12 @@ def main(argv=None) -> int:
     argv = [a for a in argv if a != "--no-keep-alive"]
     if "--ptt-test" in argv:
         return hotkey.main()
+    if "--call-audio-test" in argv:
+        from . import callagent
+        return callagent.audio_test()
+    if "--call-watch-test" in argv:
+        from . import callwatch
+        return callwatch.watch_test()
     if "--import-contacts" in argv:
         from . import contacts
         return contacts.main()
@@ -432,6 +448,7 @@ def main(argv=None) -> int:
         print("✓ Boss agent: each request goes to one worker (Main, Messenger, Writer, Coder, Analyst, Screen)")
         boss.recover()
     inputs.start_typing()
+    start_call_watch(inputs)
     if where := code_version():
         print(where)
     offer_mic_level(ask, speaker)
@@ -453,6 +470,8 @@ def main(argv=None) -> int:
                 return 0
             if hearing.is_stop(text):
                 speaker.stop()
+                continue
+            if away.handle(text, ask, speaker.say):     # away mode on/off, "who called", or he's back
                 continue
             if MIC_UP.match(text):
                 speaker.say(f"Your microphone is at {GOOD_MIC_LEVEL} now." if raise_mic() else

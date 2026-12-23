@@ -67,4 +67,5 @@ def wanted(argv: list) -> bool:
     """Supervise this run? Not for one-off commands, and never inside the child itself."""
     if os.environ.get("JARVIS_CHILD") or not config.KEEP_ALIVE:
         return False
-    return not any(a in argv for a in ("--ptt-test", "--import-contacts", "--no-keep-alive"))
+    return not any(a in argv for a in ("--ptt-test", "--import-contacts", "--no-keep-alive", "--call-audio-test",
+                                     "--call-watch-test"))

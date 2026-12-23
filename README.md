@@ -117,6 +117,18 @@ message with the fingerprint of the exact text and person you said yes to, and `
 drives the keyboard and mouse, and only the Messenger touches WhatsApp. Writer and Coder work in the background and
 say when they're done.
 
+## Away mode and the call agent
+
+Say "I'm going for breakfast, back in an hour". Jarvis reads back the one line a saved contact may hear ("Surendra is
+away until about 9:30"); where you went stays private. While you're away it logs every WhatsApp call on the Mac, and
+if someone calls twice within 5 minutes your phone rings with an ntfy alert (`NTFY_TOPIC`). Say "I'm back" (or ask
+anything) and it tells you who called.
+
+With `CALL_ANSWER=1` the call agent answers a call that rings for 12 s: it says it's Jarvis, your AI assistant, takes
+a message, and hangs up, through Gemini Live directly (no boss, so it answers in about a second). It knows only that
+one line and has only two tools, "take a message" and "end the call". It needs two virtual audio devices; follow
+[docs/call-agent-setup.md](docs/call-agent-setup.md) and run its one-hour audio test first.
+
 ## Memory
 
 Jarvis keeps its memory in one SQLite file, `~/Assistant/jarvis.db`, so it lasts when you quit and start it again.
