@@ -125,3 +125,67 @@ def stream(system: str, turns: list, model: str = None, max_tokens: int = 600, p
             return
         except httpx.HTTPError as e:
             raise GeminiError(f"couldn't reach Gemini ({type(e).__name__})") from e
+
+
+# ---------------------------------------------------------------- speaking (Dec 24: a Gemini voice for replies)
+
+_TTS_PAUSED = {"until": 0.0}
+
+
+def speech_paused() -> float:
+    """Seconds left before Gemini's voice is tried again after its limit was reached (0 when it may be)."""
+    return max(0.0, _TTS_PAUSED["until"] - time.time())
+
+
+def wav_from_pcm(pcm: bytes, rate: int = 24000) -> bytes:
+    """A WAV file around raw 16-bit mono PCM (what Gemini sends when it doesn't send a WAV)."""
+    import struct
+    return (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " +
+            struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(pcm)) + pcm)
+
+
+def speech_body(text: str, voice: str, style: str = "") -> dict:
+    part = {"text": text}
+    if style:
+        part["speech_metadata"] = {"style": style}
+    return {"contents": [{"role": "user", "parts": [part]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+
+
+def speak(text: str, voice: str = None, model: str = None, post=None) -> bytes:
+    """`text` spoken by a Gemini voice, as WAV bytes. Raises QuotaUsed or GeminiError (then Jarvis uses the Mac's
+    voice). The text goes to Google."""
+    import base64
+    import httpx
+    if not config.GEMINI_API_KEY:
+        raise GeminiError("no Gemini key")
+    if speech_paused():
+        raise QuotaUsed(f"Gemini's voice limit was reached; trying again in {int(speech_paused())} seconds")
+    model = (model or config.GEMINI_TTS_MODEL).removeprefix("models/")
+    voice = voice or config.GEMINI_TTS_VOICE or config.LIVE_VOICE or "Sulafat"
+    url = f"{config.GEMINI_URL.rstrip('/')}/models/{model}:generateContent"
+    headers = {"x-goog-api-key": config.GEMINI_API_KEY, "content-type": "application/json"}
+    send = post or (lambda body: httpx.post(url, json=body, headers=headers, timeout=httpx.Timeout(20, connect=5)))
+    body = speech_body(text, voice, config.GEMINI_TTS_STYLE)
+    try:
+        r = send(body)
+        if r.status_code == 400 and "speech_metadata" in (r.text or ""):
+            body["contents"][0]["parts"][0].pop("speech_metadata", None)      # a model that takes no style
+            r = send(body)
+    except httpx.HTTPError as e:
+        raise GeminiError(f"couldn't reach Gemini ({type(e).__name__})") from e
+    if r.status_code != 200:
+        text_ = r.text or ""
+        if _quota(r.status_code, text_):
+            _TTS_PAUSED["until"] = time.time() + min(_retry_after(text_), 600)
+            raise QuotaUsed("Gemini's voice limit is used up for now")
+        raise GeminiError(f"Gemini's voice said {r.status_code}: {' '.join(text_.split())[:200]}")
+    try:
+        data = r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise GeminiError("Gemini's voice sent no sound") from e
+    audio = base64.b64decode(data)
+    if not audio:
+        raise GeminiError("Gemini's voice sent no sound")
+    return audio if audio[:4] == b"RIFF" else wav_from_pcm(audio)

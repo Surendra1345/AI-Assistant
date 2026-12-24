@@ -292,6 +292,9 @@ def startup_lines() -> list:
         lines.append(f"✓ Hearing: Groq {config.GROQ_STT_MODEL} (your recording goes to Groq while you hold the key)")
     else:
         lines.append(f"✓ Hearing: Whisper {config.WHISPER_MODEL} on this Mac")
+    if config.TTS_ENGINE == "gemini" and config.GEMINI_API_KEY:
+        lines.append(f"✓ Voice: Gemini {config.GEMINI_TTS_VOICE or config.LIVE_VOICE} (each reply's text goes to Google to be "
+                     "spoken; the Mac voice if Gemini can't). TTS_ENGINE=mac in .env for the Mac voice only")
     if config.GEMINI_API_KEY:
         lines.append(f"✓ Screen control: Gemini ({config.GEMINI_MODEL}), only for jobs that need to see the screen "
                      "(a screenshot goes to Google each step)")

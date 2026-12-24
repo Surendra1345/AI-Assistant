@@ -3,12 +3,15 @@ and spoken one after another by the Mac's own voice (the `say` command), as Free
 Pressing the push-to-talk key, or saying "stop", cuts it off."""
 from __future__ import annotations
 
+import logging
 import queue
 import re
 import subprocess
 import threading
 
 from . import config, macos
+
+log = logging.getLogger("speech")
 
 
 _installed: "set[str] | None" = None
@@ -39,7 +42,9 @@ def pick_voice(wanted: str, installed: "set[str] | None" = None) -> str:
 class Speaker:
     def __init__(self, enabled: bool = None, run=None):
         self.enabled = config.SPEAK if enabled is None else enabled
-        self._run = run or self._say_process
+        self._run = run or (self._gemini_process if config.TTS_ENGINE == "gemini" else self._say_process)
+        self._gen = 0                            # counts stop()s, so a reply fetched during a stop isn't played
+        self._told: set = set()
         self._queue: "queue.Queue[str]" = queue.Queue()
         self._proc = None
         self._lock = threading.Lock()
@@ -66,6 +71,7 @@ class Speaker:
         except queue.Empty:
             pass
         with self._lock:
+            self._gen += 1
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()
 
@@ -89,13 +95,38 @@ class Speaker:
         cmd = ["say", "-r", str(config.TTS_RATE)] + (["-v", voice] if voice else []) + [text]
         return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _gemini_process(self, text: str):
+        """Speak `text` with a Gemini voice (the text goes to Google), or the Mac voice when Gemini can't."""
+        if not macos.IS_MAC:
+            return None
+        from . import gemini
+        try:
+            wav = gemini.speak(text)
+        except gemini.GeminiError as e:
+            why = "limit" if isinstance(e, gemini.QuotaUsed) else "error"
+            if why not in self._told:            # say once in the terminal why it's the Mac voice now
+                self._told.add(why)
+                print(f"  (Gemini's voice isn't available ({e}); using the Mac voice)", flush=True)
+            log.warning("gemini voice failed: %s", e)
+            return self._say_process(text)
+        folder = config.HOME / "voice"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "reply.wav"
+        path.write_bytes(wav)
+        return subprocess.Popen(["afplay", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def _loop(self):
         while True:
             text = self._queue.get()
             try:
                 with self._lock:
-                    self._proc = self._run(text)
-                proc = self._proc
+                    gen = self._gen
+                proc = self._run(text)           # outside the lock: a Gemini voice takes a moment to arrive
+                with self._lock:
+                    if gen != self._gen and proc is not None:
+                        proc.terminate()         # stopped while it was being fetched: don't play it
+                        proc = None
+                    self._proc = proc
                 if proc is not None:
                     proc.wait()
             except Exception:
