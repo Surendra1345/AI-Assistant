@@ -104,6 +104,21 @@ def _whatsapp_line(t: str) -> Optional[str]:
     return None
 
 
+# Dec 24: "Good morning" was met with "Did you say: Good morning?". Checking the words first is worth it only when a
+# mishearing would do something: send to the wrong person, type the wrong thing, open or press the wrong thing.
+# Small talk and questions just get an answer, and a misheard one is fixed by asking again.
+_ACTS = re.compile(r"\b(?:send|message|messages|text|whats?\s?app|call|ring|reply|forward|email|mail|post|type|write|"
+                   r"press|click|tap|delete|remove|erase|close|quit|kill|open|launch|start|play|pause|turn|switch|set|"
+                   r"move|drag|scroll|search|buy|pay|book|order|share|upload|install|answer|decline|remind|schedule)\b",
+                   re.I)
+
+
+def worth_checking(text: str) -> bool:
+    """Whether a request whose words Whisper wasn't sure of should be read back ("Did you say ...?") before acting:
+    only when it asks Jarvis to do something, not for chat or a question."""
+    return bool(_ACTS.search(text or ""))
+
+
 def match(text: str) -> Optional[str]:
     """Command lines for `text`, or None to ask the brain."""
     t = _POLITE.sub("", " ".join((text or "").split())).strip()

@@ -119,6 +119,13 @@ def test_an_unsure_hearing_is_checked_before_acting(monkeypatch):
     assert ran[-1] == ("send hi to Ramya", None)
 
 
+@pytest.mark.parametrize("said", ["Good morning.", "What's the date today?", "how are you", "tell me a joke"])
+def test_small_talk_and_questions_are_never_read_back(monkeypatch, said):
+    # Dec 24: "Good morning" got "Did you say: Good morning?" before an answer.
+    ran = _run_main(monkeypatch, [("said", said, -1.5)], unsure_answer=False)
+    assert len(ran) == 1 and ran[0][0] == said                 # answered at once, nothing asked
+
+
 def test_turn_up_my_mic(monkeypatch):
     set_to = []
     monkeypatch.setattr(main.macos, "osascript", lambda s, *a, **k: set_to.append(s) or "")

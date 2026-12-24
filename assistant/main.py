@@ -477,8 +477,10 @@ def main(argv=None) -> int:
                 speaker.say(f"Your microphone is at {GOOD_MIC_LEVEL} now." if raise_mic() else
                             "I couldn't change it. It's in System Settings, Sound, Input.")
                 continue
-            if kind == "said" and sure < config.UNSURE_BELOW and not instant.match(text):
-                # Whisper wasn't sure of these words: check before acting on a mishearing (accuracy over speed).
+            if (kind == "said" and sure < config.UNSURE_BELOW and not instant.match(text)
+                    and instant.worth_checking(text)):
+                # Whisper wasn't sure of these words, and they ask for an action: check before acting on a
+                # mishearing (accuracy over speed). Chat and questions are answered without asking (Dec 24).
                 log.info("unsure (%.2f): %r", sure, text)
                 answer = ask(f'Did you say: "{text}"?')
                 if not answer:
