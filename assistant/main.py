@@ -85,13 +85,23 @@ class Inputs:
             self.cancel.set()                    # and stops a job on the screen between steps
             print("  (stopping after this step)", flush=True)
         self.held.set()
+        if self.recorder.recording():
+            # Already recording hands-free (the answer to a question, or after "hey Jarvis"): this press joins that
+            # recording. Dec 24: a press during the answer became a second, empty press, handled only after the
+            # reply was spoken ("0.0 s of sound for 11.4 s held").
+            self._joined = True
+            log.info("key pressed while already recording hands-free: joined that recording")
+            return
         if not self.recorder.start():
             print(f"  (the microphone didn't open: {self.recorder.error})", flush=True)
         self.events.put(("down", None))
 
     def up(self):
         self.held.clear()
-        self.events.put(("up", None))
+        if getattr(self, "_joined", False):
+            self._joined = False
+            return
+        self.events.put(("up", self.recorder.now()))  # when the key really came up, not when the press is handled
 
     # the wake word (the mic's thread)
     def woke(self):
@@ -186,16 +196,21 @@ class Inputs:
                 return ("said", got[0], got[1])
             if kind == "down":
                 print("  ● listening, let go when you're done", flush=True)
-                later = []
+                later, up_at = [], None
                 while True:                          # wait for the release (typed lines meanwhile come after)
                     k, v = self.events.get()
                     if k == "up":
+                        up_at = v
                         break
                     if k == "typed":
                         later.append((k, v))
                 for item in later:
                     self.events.put(item)
-                audio = self.recorder.stop()
+                if not self.recorder.recording():
+                    # Its recording was already taken (by a hands-free answer that ended first): nothing to hear.
+                    log.info("a press whose recording was already taken: skipped")
+                    continue
+                audio = self.recorder.stop(up_at=up_at)
                 if self.wake is not None:
                     self.wake.paused = False
                 short, skip = self.recorder.why_empty(audio)

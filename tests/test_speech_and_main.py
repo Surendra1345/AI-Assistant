@@ -46,11 +46,20 @@ class _Rec:
     def __init__(self, audio=None):
         self.audio = np.zeros(32000, dtype="float32") if audio is None else audio
         self.error = ""
+        self._rec = False
 
     def start(self):
+        self._rec = True
         return True
 
-    def stop(self, tail=0.25):
+    def recording(self):
+        return self._rec
+
+    def now(self):
+        return 0.0
+
+    def stop(self, tail=0.25, up_at=None):
+        self._rec = False
         return self.audio
 
     def why_empty(self, audio):
