@@ -165,10 +165,15 @@ class Recorder:
     def recording(self) -> bool:
         return self._recording
 
-    def stop(self, tail: float = 0.25):
-        """Stop and return what was recorded (16 kHz mono float32)."""
+    def now(self) -> float:
+        """This recorder's clock, for marking when the key came up."""
+        return self._clock()
+
+    def stop(self, tail: float = 0.25, up_at: float = None):
+        """Stop and return what was recorded (16 kHz mono float32). up_at: when the key came up (now unless given),
+        so "held" is the real press even when the press is handled later."""
         import numpy as np
-        up_at = self._clock()
+        up_at = self._clock() if up_at is None else up_at
         time.sleep(tail)
         with self._lock:
             self._recording = False
