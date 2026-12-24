@@ -61,8 +61,10 @@ STT = os.environ.get("STT", "groq" if GROQ_API_KEY else "local")
 GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
 # Names and words to expect, comma separated, so Whisper spells them right. The defaults are what he talks about.
 STT_HINTS = os.environ.get("STT_HINTS", "AI models, ChatGPT, Claude, Gemini, stock market, Nifty, Sensex, TTD, Tirumala")
-# Below this sureness (Whisper's average log probability) Jarvis asks "Did you say ...?" before acting on it.
-UNSURE_BELOW = float(os.environ.get("UNSURE_BELOW", "-0.75"))
+# Below this sureness (Whisper's average log probability) Jarvis asks "Did you say ...?" before acting on it. -1.0 is
+# Whisper's own line for "this part failed"; clear speech, short phrases included, scores above it. Dec 24: -0.75 asked
+# about words that were heard right ("It should happen only when it's not been listened carefully. Not every time.")
+UNSURE_BELOW = float(os.environ.get("UNSURE_BELOW", "-1.0"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
 STT_LANGUAGE = os.environ.get("STT_LANGUAGE", "en")
 MIC_DEVICE = os.environ.get("MIC_DEVICE", "")               # name or number; empty: the Mac's current input
