@@ -177,3 +177,11 @@ def test_installed_voices_reads_say_list(monkeypatch):
     monkeypatch.setattr(speech.subprocess, "run", lambda *a, **k: R())
     assert speech.installed_voices() == {"Ava (Premium)", "Samantha", "Eddy (English (UK))"}
     monkeypatch.setattr(speech, "_installed", None)
+
+
+def test_clear_action_requests_are_not_read_back(monkeypatch):
+    # Dec 24: only when it really wasn't heard well. -0.9 is ordinary for a short, clear request.
+    ran = _run_main(monkeypatch, [("said", "send hi to Ramya", -0.9)], unsure_answer=False)
+    assert ran == [("send hi to Ramya", None)]
+    ran = _run_main(monkeypatch, [("said", "send hi to Ramya", -1.3)], unsure_answer=False)
+    assert ran == [("asked", 'Did you say: "send hi to Ramya"?')]

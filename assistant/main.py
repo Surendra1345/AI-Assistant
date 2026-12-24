@@ -500,6 +500,7 @@ def main(argv=None) -> int:
                 # Whisper wasn't sure of these words, and they ask for an action: check before acting on a
                 # mishearing (accuracy over speed). Chat and questions are answered without asking (Dec 24).
                 log.info("unsure (%.2f): %r", sure, text)
+                print(f"  (not sure I heard that right: score {sure:.2f}, below {config.UNSURE_BELOW:.2f})", flush=True)
                 answer = ask(f'Did you say: "{text}"?')
                 if not answer:
                     if not getattr(answer, "fix", ""):
