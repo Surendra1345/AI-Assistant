@@ -267,7 +267,10 @@ def _ddg_text(query: str, n: int) -> list:
 def _ddg_news(query: str, n: int) -> list:
     from ddgs import DDGS
     try:
-        got = DDGS().news(query, max_results=n) or []
+        try:
+            got = DDGS().news(query, region=config.NEWS_REGION, max_results=n) or []
+        except TypeError:                                   # an older ddgs without region
+            got = DDGS().news(query, max_results=n) or []
     except Exception as e:
         log.info("news search failed: %s", e)
         return []
@@ -306,8 +309,27 @@ def web_results(query: str, n: int = 6) -> list:
     return got
 
 
+# "today's news", "latest headlines December 24 2026": news with no subject and no place. Dec 24: the brain wrote
+# read "today's news December 24 2026" and the news search, with no region, answered with Australian local stories.
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_JUST_NEWS = re.compile(
+    r"^(?:(?:what(?:'s| is| are| was| were)?|tell me|give me|read|the|today'?s|todays|latest|top|current|breaking|big|"
+    r"main|important|this morning'?s|morning|evening|daily)\s+)*(?:news|headlines?|news headlines)"
+    r"(?:\s+(?:today|now|for today|this morning|of the day|update))*"
+    rf"(?:\s+(?:on\s+)?(?:\d{{1,2}}\s+{_MONTHS}|{_MONTHS}\s+\d{{1,2}})(?:,?\s+\d{{4}})?)?\W*$", re.I)
+
+
+def news_query(query: str) -> str:
+    """The search for `query`: plain "today's news" becomes the top news of NEWS_COUNTRY (India unless set)."""
+    q = " ".join((query or "").split())
+    if config.NEWS_COUNTRY and _JUST_NEWS.match(q):
+        return f"{config.NEWS_COUNTRY} top news today"
+    return q
+
+
 def news_results(query: str, n: int = 8) -> list:
     """The latest headlines: a news search first, then Google News, then an ordinary search."""
+    query = news_query(query)
     got = _ddg_news(query, n)
     if not got:
         try:
