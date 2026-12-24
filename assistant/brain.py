@@ -65,6 +65,8 @@ search "TTD darshan tickets"
 done "Searched for TTD darshan tickets"
 User: when do TTD special darshan tickets for March open
 read "TTD special darshan tickets March release date"
+User: what's today's news
+read "India top news today"
 User: check the stock market and tell me
 read "stock market today Sensex Nifty"
 User: send hi to Ramya on WhatsApp

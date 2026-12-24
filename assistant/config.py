@@ -86,6 +86,11 @@ TTS_VOICE = os.environ.get("TTS_VOICE", "Ava (Premium), Ava (Enhanced), Zoe (Pre
 LIVE_VOICE = os.environ.get("LIVE_VOICE", "Sulafat")
 TTS_RATE = int(os.environ.get("TTS_RATE", "190"))           # words a minute
 
+# ---- news: where "today's news" comes from when no place is named (Dec 24: it came back with Australian local
+# stories). NEWS_REGION is DuckDuckGo's region code: in-en is India in English; wt-wt is no region.
+NEWS_COUNTRY = os.environ.get("NEWS_COUNTRY", "India")
+NEWS_REGION = os.environ.get("NEWS_REGION", "in-en")
+
 # ---- acting
 BROWSER_APP = os.environ.get("BROWSER_APP", "Google Chrome")
 TYPE_DELAY = float(os.environ.get("TYPE_DELAY", "0.04"))    # seconds between letters when typing a search
